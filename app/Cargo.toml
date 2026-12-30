@@ -1,0 +1,44 @@
+[package]
+name = "kosmik-suite"
+description = "One app for a stream: chat and titles, layouts, voice overlay and the programs around OBS"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "kosmik_suite"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kosmik-suite"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+kosmik-core.workspace = true
+kosmik-voice = { path = "../crates/voice" }
+kosmik-layouts = { path = "../crates/layouts" }
+kosmik-stagehand = { path = "../crates/stagehand" }
+kosmik-control = { path = "../crates/control" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls"] }
+tokio.workspace = true
+axum.workspace = true
+serde_json.workspace = true
+include_dir.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+kosmik-core = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+reqwest.workspace = true

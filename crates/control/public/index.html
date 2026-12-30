@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kosmik Control</title>
+<link rel="icon" href="/icon.svg">
+<script src="/kosmik-ui.js"></script>
+<link rel="stylesheet" href="/kosmik-ui.css">
+<link rel="stylesheet" href="/app.css">
+<script type="module" src="/app.mjs"></script>
+</head>
+<body>
+<header class="bar">
+  <h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>Kosmik<span>Control</span></h1>
+  <nav class="tabs" aria-label="Kosmik Control">
+    <a href="#live" data-t="tab.live"></a><a href="#info" data-t="tab.info"></a>
+    <a href="#overlays" class="wide" data-t="tab.overlays"></a><a href="#setup" class="wide" data-t="tab.setup"></a>
+  </nav>
+  <div id="views" role="group" data-t-attr="aria-label:pane.show"></div>
+  <details class="k-menu">
+    <summary data-t-attr="aria-label:look,title:look"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 0 0 14z" fill="currentColor"/></svg></summary>
+    <div class="k-menu-panel">
+      <div class="k-menu-group"><span data-t="look"></span><div id="looks"></div></div>
+      <div class="k-menu-group"><span data-t="language"></span><div class="seg" id="langs"><button type="button" data-lang="es">Español</button><button type="button" data-lang="en">English</button></div></div>
+    </div>
+  </details>
+</header>
+<p id="offline" class="errors" role="status" data-t="offline.control" hidden></p>
+
+<div id="workspace">
+<main id="live" hidden>
+  <div class="side">
+    <div class="pane-head"><button type="button" class="grip" data-pane="tools" data-t="pane.tools"></button><button type="button" class="icon shut" data-pane="tools"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button></div>
+    <div class="side-body">
+    <div class="row top"><button type="button" id="now"></button></div>
+    <div id="banners" aria-live="polite"></div>
+    <div class="tools">
+      <button id="moment" data-t="tool.moment"></button>
+      <button id="hideChat"></button>
+      <button class="tab" data-panel="poll" data-t="tool.poll"></button>
+      <button class="tab" data-panel="timer" data-t="tool.clock"></button>
+      <button class="tab" id="more" data-t="tool.more"></button>
+    </div>
+    <div id="panels">
+      <section class="panel closed extra" id="panel-counter">
+        <h3><button type="button" class="fold" data-panel="counter" data-t="ov.counter"></button></h3>
+        <div class="body">
+          <div id="counters"></div>
+          <div class="row"><button id="counterAdd" class="small" data-t="counter.add"></button></div>
+        </div>
+      </section>
+      <section class="panel closed extra" id="panel-topic">
+        <h3><button type="button" class="fold" data-panel="topic" data-t="ov.topic"></button></h3>
+        <div class="body">
+          <input id="topicText" maxlength="160" data-t-attr="placeholder:topic.placeholder,aria-label:ov.topic">
+          <div class="row"><button id="topicShow" class="primary"></button></div>
+        </div>
+      </section>
+      <section class="panel closed" id="panel-poll">
+        <h3><button type="button" class="fold" data-panel="poll" data-t="ov.poll"></button></h3>
+        <div class="body">
+          <input id="pollQuestion" maxlength="120" data-t-attr="placeholder:poll.question,aria-label:poll.question">
+          <div id="pollOptions"></div>
+          <div class="row"><select id="pollSeconds" aria-label="s"><option value="30"></option><option value="60" selected></option><option value="120"></option><option value="300"></option></select><button class="primary" id="pollStart" data-t="poll.start"></button></div>
+          <p class="hint" data-t="poll.hint"></p>
+        </div>
+      </section>
+      <section class="panel closed" id="panel-timer">
+        <h3><button type="button" class="fold" data-panel="timer" data-t="tool.timer"></button></h3>
+        <div class="body">
+          <select id="timerScreen" data-t-attr="aria-label:timer.screen"></select>
+          <div class="row wrap" id="timerButtons"></div>
+          <p class="hint" data-t="timer.hint"></p>
+        </div>
+      </section>
+      <section class="panel closed extra" id="panel-moments">
+        <h3><button type="button" class="fold" data-panel="moments" data-t="moment.list"></button></h3>
+        <div class="body">
+          <div id="moments"></div>
+          <label class="check"><input type="checkbox" id="clips"> <span data-t="moment.clips"></span></label>
+        </div>
+      </section>
+      <section class="panel closed extra" id="panel-wrap">
+        <h3><button type="button" class="fold" data-panel="wrap" data-t="wrap.title"></button></h3>
+        <div class="body">
+          <div class="row"><button id="creditsGo" class="grow"></button></div>
+          <div class="row"><input id="raidName" maxlength="26" data-t-attr="placeholder:twitch.raid.name,aria-label:twitch.raid"><button id="raidGo" data-t="twitch.raid.go"></button><button id="raidStop" class="link" data-t="twitch.raid.cancel"></button></div>
+          <p class="hint" data-t="raid.others"></p>
+        </div>
+      </section>
+      <section class="panel closed extra" id="panel-ads">
+        <h3><button type="button" class="fold" data-panel="ads" data-t="twitch.ad"></button></h3>
+        <div class="body">
+          <div class="row wrap" id="ads"></div>
+        </div>
+      </section>
+    </div>
+    </div>
+  </div>
+  <section id="activity" data-t-attr="aria-label:pane.activity">
+    <div class="pane-head"><button type="button" class="grip" data-pane="activity" data-t="pane.activity"></button><button type="button" class="icon shut" data-pane="activity"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button></div>
+    <div class="stage-area">
+      <p class="empty"></p>
+      <div class="feed" role="log" tabindex="0" data-t-attr="aria-label:pane.activity"></div>
+      <button class="resume active" hidden></button>
+    </div>
+  </section>
+  <div class="chat-side">
+    <div class="chat-top">
+    <div class="filters">
+      <button type="button" class="grip" data-pane="chat"></button>
+      <div id="chips" role="group" data-t-attr="aria-label:chat.which"></div>
+      <button type="button" id="toAnswer" class="lamp" data-t-attr="title:chat.reply"><span data-t="filter.reply"></span> <b class="num"></b></button>
+      <span class="ends">
+      <button class="icon" data-panel="chat" data-t-attr="aria-label:filter.settings,title:filter.settings"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 6h7m4 0h3M3 14h3m4 0h7"/><circle cx="12" cy="6" r="2"/><circle cx="8" cy="14" r="2"/></svg></button>
+      <button type="button" class="icon shut" data-pane="chat"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button>
+      </span>
+    </div>
+    <p id="filtered" role="status" hidden><span></span><button type="button" class="link" data-t="chat.everything"></button></p>
+    <section class="panel closed" id="panel-chat">
+      <div class="row"><input id="query" data-t-attr="placeholder:filter.search,aria-label:filter.search"></div>
+      <div class="checks">
+        <label class="check"><input type="checkbox" id="optActivity"> <span data-t="set.events"></span></label>
+        <label class="check"><input type="checkbox" id="optCommands"> <span data-t="set.commands"></span></label>
+        <label class="check"><input type="checkbox" id="optTime"> <span data-t="set.time"></span></label>
+        <label class="check"><input type="checkbox" id="optBadges" checked> <span data-t="set.badges"></span></label>
+        <label class="check"><input type="checkbox" id="optCompact" checked> <span data-t="set.compact"></span></label>
+        <label class="check"><span data-t="set.size"></span> <input type="number" id="optSize" min="11" max="28" value="14"></label>
+      </div>
+      <label><span data-t="set.highlight"></span><input id="optHighlight" maxlength="80"></label>
+      <label><span data-t="set.ignore"></span><input id="optIgnore" data-t-attr="placeholder:set.ignore.hint"></label>
+      <button class="link" id="clear" data-t="set.clear"></button>
+    </section>
+    </div>
+  <div class="stage-area">
+    <p id="empty" class="empty"></p>
+    <div id="feed" class="feed" role="log" tabindex="0" data-t-attr="aria-label:tab.live"></div>
+    <button id="resume" class="resume active" hidden></button>
+  </div>
+  <form id="composer" autocomplete="off">
+    <div id="replying" class="row" hidden><span></span><button type="button" class="link" data-t="send.cancel"></button></div>
+    <p id="sendNote" class="hint tone-warn" role="status" hidden></p>
+    <div class="row"><div id="targets" role="group" data-t-attr="aria-label:send.to"></div><input id="message" maxlength="500"><button class="primary" data-t="send.button"></button></div>
+  </form>
+  </div>
+</main>
+
+<main id="info" hidden>
+  <div class="pane-head"><button type="button" class="grip" data-pane="info" data-t="pane.info"></button><button type="button" class="icon shut" data-pane="info"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button></div>
+  <div class="column">
+    <section class="block">
+      <div class="row"><label class="grow"><span data-t="info.preset"></span><select id="preset"></select></label><button id="presetNew" data-t="info.new"></button></div>
+      <label id="presetNameRow" hidden><span data-t="info.name"></span><input id="presetName" maxlength="80"></label>
+      <label><span data-t="info.game"></span><input id="game" maxlength="140" placeholder="Minecraft"></label>
+      <label><span class="row"><span data-t="info.title"></span><button type="button" class="link" id="insert" data-t="info.insert"></button></span><input id="title" maxlength="300" data-t-attr="placeholder:info.title.hint"></label>
+    </section>
+    <div id="channels"></div>
+    <div class="row quiet"><button class="link" id="recheck" data-t="info.check"></button><button class="link bad" id="presetDelete" data-t="info.delete" hidden></button></div>
+  </div>
+  <footer><span id="saved" class="hint" role="status"></span><button class="primary" id="update"></button></footer>
+</main>
+</div>
+<main id="overlays" class="page" hidden></main>
+<main id="setup" class="page" hidden></main>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

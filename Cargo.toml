@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["app", "crates/core", "crates/voice", "crates/layouts", "crates/stagehand", "crates/control"]
+
+[workspace.package]
+version = "0.1.0"
+authors = ["Kosmik"]
+license = "MIT"
+repository = "https://github.com/kosmik-code/kosmik-suite"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+kosmik-core = { path = "crates/core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
+tokio-tungstenite = "0.26"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json"] }
+include_dir = "0.7"
+form_urlencoded = "1"
+sha2 = "0.10"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+unicode-normalization = "0.1"
+windows-sys = "0.59"
+tempfile = "3"
+
+# Quicker builds while developing; panics still show file and line.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

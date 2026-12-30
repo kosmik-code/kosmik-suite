@@ -1,0 +1,413 @@
+// Everything here ends up on stream: no controls, no errors, no status. Nothing to show means empty.
+import { connect } from './client.mjs';
+import { tokens, vivid } from './color.mjs';
+import { catalog } from './emotes.mjs';
+import { fillRow, visible } from './feed.mjs';
+import { setLanguage, t } from './i18n.mjs';
+import { clock, element, icon } from './ui.mjs';
+
+const params = new URLSearchParams(location.search);
+const kind = location.pathname.split('/')[2] || 'chat';
+// Example content: in the preview, and in OBS while the sources are being placed.
+let preview = params.has('preview'), begun = false;
+const stage = document.getElementById('stage');
+document.body.className = kind;
+const maps = {};
+let online = false;
+
+const lang = () => state.settings.overlays.lang;
+function both(es, en, sep = ' / ') { return lang() === 'es' ? es : lang() === 'en' ? en : es + sep + en; }
+const say = key => { const words = l => { setLanguage(l); return t(key); }; return both(words('es'), words('en')); };
+
+const label = (key, m) => {
+  setLanguage(lang() === 'en' ? 'en' : 'es');
+  if (key !== 'event') return t(key);
+  return t(m.type === 'gift' && m.count === 1 ? 'ev.gift.1' : m.type === 'resub' && !m.count ? 'ev.sub' : 'ev.' + m.type, { n:m.count ?? '?', amount:m.amount, label:m.label });
+};
+const sample = [
+  { source:'Twitch', author:'alan_92', color:'#b79cff', text:'Buenas kosmik! Kappa' }, { source:'Kick', author:'alexplay', text:'que ondaaa' },
+  { source:'YouTube', author:'Martín Pérez', text:'¿Cuándo sale el video?' }, { source:'Twitch', author:'un_nombre_de_usuario_larguísimo_de_verdad', color:'#5ec8b3', text:'Un mensaje un poco más largo para ver cómo corta la línea en la tarjeta.' },
+  { source:'Kick', author:'lucas', text:'🎮🎮🎮' }
+].map((m, i) => ({ kind:'chat', key:'s' + i, at:Date.now(), ...m }));
+
+// ---------- chat ----------
+const rows = new Map();
+function options() {
+  const s = state.settings.overlays.chat;
+  // Addresses copied from the first preview carry their options with them. Those still win.
+  const n = (key, min, max, value) => { const x = parseInt(params.get(key), 10); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : value; };
+  return {
+    platform:params.get('platform') || '', size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
+    plain:(params.get('style') || s.style) === 'plain', commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
+    ignore:[...state.settings.chat.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
+  };
+}
+function drop(key) {
+  const r = rows.get(key);
+  if (!r) return;
+  clearTimeout(r.timer);
+  r.row?.remove();
+  rows.delete(key);
+}
+function show(key, o, animate) {
+  const r = rows.get(key);
+  if (!r) return;
+  r.row = fillRow(element('article'), r.m, { map:maps[r.m.source], label, overlay:true });
+  if (animate) r.row.classList.add('enter');
+  stage.append(r.row);
+  const drawn = [...rows].filter(([, x]) => x.row);
+  for (const [old] of drawn.slice(0, Math.max(0, drawn.length - o.limit))) drop(old);
+  if (o.fade) r.timer = setTimeout(() => {
+    r.row.classList.add('leave');
+    r.timer = setTimeout(() => drop(key), 400);
+  }, Math.max(0, r.m.at + (o.delay + o.fade) * 1000 - Date.now()));
+}
+function receive(m) {
+  if (kind !== 'chat' || (m.test && !preview) || m.removed || m.vote) return;
+  const o = options();
+  if (rows.has(m.key)) { rows.get(m.key).m = m; return; }
+  if (state.live.chatHidden || !visible(m, o)) return;
+  const age = Date.now() - m.at;
+  if (o.fade && age > (o.delay + o.fade) * 1000) return;
+  const r = { m };
+  rows.set(m.key, r);
+  // Held back so a moderator or bot can remove it before anyone sees it.
+  const wait = o.delay * 1000 - age;
+  if (wait > 0) r.timer = setTimeout(() => show(m.key, options(), true), wait);
+  else show(m.key, o, age < 1500);
+}
+function redrawChat() {
+  for (const key of [...rows.keys()]) drop(key);
+  const o = options();
+  document.body.style.fontSize = o.size + 'px';
+  document.body.classList.toggle('plain', o.plain);
+  if (state.live.chatHidden && !preview) return;
+  for (const m of preview ? sample : state.items) receive(m);
+}
+
+// ---------- featured message ----------
+let card, cardKey, removing;
+function featured() {
+  const f = preview ? { shownAt:1, item:{ ...sample[2], text:'¿Cuándo sale el video de Elden Ring? Lo estoy esperando hace meses 🎮' } } : state.live.featured;
+const key = f && f.item.key + '/' + f.shownAt;
+  if (key === cardKey) return;
+  const pinned = card && f && cardKey?.startsWith(f.item.key + '/');
+  cardKey = key;
+  if (pinned) return;
+  if (card) {
+    const old = card;
+    card = null;
+    // A moderated message must be gone now, not after an animation.
+    if (removing) old.remove();
+    else { old.classList.add('leave'); setTimeout(() => old.remove(), 190); }
+  }
+  removing = false;
+  if (!f) return;
+  const m = f.item;
+  card = element('article', '', 'panel message');
+  const head = element('header');
+  const name = element('bdi', m.author, 'name');
+  if (/^#[\da-f]{6}$/i.test(m.color)) name.style.setProperty('--user', m.color);
+  head.append(icon(m.source), name);
+  if (m.kind === 'event') head.append(element('span', label('event', m), 'what'));
+  card.append(head);
+  const line = fillRow(element('p'), m, { map:maps[m.source], overlay:true });
+  const body = line.querySelector('.body');
+  if (m.text) card.append(body);
+  if (Date.now() - f.shownAt < 1500) card.classList.add('enter');
+  const mine = card;
+  setTimeout(() => { if (card === mine) stage.append(mine); if (mine.isConnected && body.scrollHeight > body.clientHeight + 2) body.classList.add('long'); }, stage.childElementCount ? 180 : 0);
+}
+
+// ---------- one panel that comes and goes ----------
+// Same key: only its texts change. Another key: the old panel leaves and the new one enters. No key: it leaves.
+let panel, panelKey;
+function present(key, build, className = '') {
+  if (key === panelKey) return panel;
+  const old = panel;
+  const quiet = panelKey === undefined;
+  panelKey = key;
+  panel = null;
+  if (old) { old.classList.add('leave'); setTimeout(() => old.remove(), 190); }
+  if (key == null) return null;
+  panel = element('article', '', 'panel ' + className + (quiet ? '' : ' enter'));
+  build(panel);
+  const mine = panel;
+  if (old) setTimeout(() => { if (panel === mine) stage.append(mine); }, 180); else stage.append(mine);
+  return panel;
+}
+function line(parent, text, className) {
+  const e = element('div', text, className);
+  e.dir = 'auto';
+  parent.append(e);
+  return e;
+}
+const settings = () => state.settings.overlays;
+
+// ---------- now playing ----------
+const note = 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z';
+let pausedAt = 0, songSince = 0, songKey, tint = '';
+function drawArt(box, id) {
+  const image = new Image();
+  image.onload = () => {
+    const canvas = element('canvas');
+    canvas.width = canvas.height = 320;
+    const c = canvas.getContext('2d', { willReadFrequently:true });
+    let [x, y, w, h] = [0, 0, image.naturalWidth, image.naturalHeight];
+    c.drawImage(image, 0, 0, 320, 320);
+    // Some Spotify covers come with see-through margins and a logo strip under the picture.
+    const alpha = (px, py) => c.getImageData(px, py, 1, 1).data[3];
+    if (w === 300 && h === 300 && !alpha(6, 6) && !alpha(313, 6)) [x, y, w, h] = [33, 0, 234, 234];
+    const side = Math.min(w, h);
+    c.clearRect(0, 0, 320, 320);
+    c.drawImage(image, x + (w - side) / 2, y + (h - side) / 2, side, side, 0, 0, 320, 320);
+    if (!box.isConnected && panel && !panel.contains(box)) return;
+    box.replaceChildren(canvas);
+    tint = vivid(c.getImageData(0, 0, 320, 320).data);
+    if (settings().song.tint) style();
+  };
+  image.src = '/api/art/' + id;
+}
+function song() {
+  const o = settings().song;
+  const m = state.music || (preview ? { title:'Una canción de ejemplo', artist:'Artista', album:'', playing:true, position:84000, at:Date.now(), duration:213000 } : null);
+  const key = m && JSON.stringify([m.title, m.artist, m.album]);
+  if (key !== songKey) { songKey = key; songSince = Date.now(); tint = ''; if (o.tint) style(); }
+  if (!m || m.playing) pausedAt = 0; else pausedAt ||= Date.now();
+  const hide = !m || (!preview && ((o.paused === 'hide' && pausedAt && Date.now() - pausedAt > 5000) || (o.seconds && Date.now() - songSince > o.seconds * 1000)));
+  const p = present(hide ? null : key + o.layout + o.progress, box => {
+    const art = element('div', '', 'art');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', note);
+    svg.append(path);
+    art.append(svg);
+    const words = element('div', '', 'words');
+    line(words, m.title, 'title');
+    line(words, m.artist, 'artist');
+    box.append(art, words);
+    if (o.progress) { const bar = element('div', '', 'bar'); bar.append(element('i')); (o.layout === 'card' ? words : box).append(bar); }
+  }, 'song-' + o.layout);
+  if (!p) return;
+  p.classList.toggle('paused', !m.playing);
+  const art = p.querySelector('.art');
+  if (m.art && art.dataset.id !== m.art) { art.dataset.id = m.art; drawArt(art, m.art); }
+  const bar = p.querySelector('.bar');
+  if (bar) {
+    bar.hidden = !m.duration;
+    const done = m.duration ? Math.min(1, (m.position + (m.playing ? Date.now() - m.at : 0)) / m.duration) : 0;
+    // Pixel moves in blocks, like an old loading bar.
+    bar.firstChild.style.transform = 'scaleX(' + (document.documentElement.dataset.look === 'pixel' ? Math.floor(done * 24) / 24 : done) + ')';
+  }
+}
+
+// ---------- topic, countdown, title, uptime, counters ----------
+function topic() {
+  const o = settings().topic;
+  const text = o.show && o.text ? o.text : preview ? o.text || '¿Mejor juego de este año?' : '';
+  present(text || null, box => { line(box, both('Tema', 'Topic'), 'kicker'); line(box, text, 'topic-text'); });
+}
+function timer() {
+  const o = settings().timer;
+  const ends = preview ? Date.now() + 299000 : state.live.timers.timer;
+  const label = lang() === 'es' ? o.es : lang() === 'en' ? o.en : [o.es, o.en].filter(Boolean).join(' / ');
+  const p = present(ends && ends + 5000 > Date.now() ? 'timer' + label : null, box => { if (label) line(box, label, 'kicker'); line(box, '', 'clock'); });
+  if (p) p.querySelector('.clock').textContent = clock(Math.ceil(Math.max(0, ends - Date.now()) / 1000));
+}
+let titleKey, titleSince = 0;
+function title() {
+  const info = ['Twitch', 'Kick', 'YouTube'].map(p => state.live.info[p]).find(i => i?.title || i?.category) || (preview ? { title:'Ranked con los pibes | !discord', category:'League of Legends' } : null);
+  const key = info ? (info.category || '') + '\n' + (info.title || '') : null;
+  const seconds = settings().title.seconds;
+  if (key !== titleKey) {
+    // Already there when this source loaded: nothing changed, unless the stream just began.
+    if (titleKey !== undefined || Date.now() - state.live.startedAt < 15000) titleSince = Date.now();
+    titleKey = key;
+  }
+  present(key && (preview || !seconds || Date.now() - titleSince < seconds * 1000) ? key : null, box => { if (info.category) line(box, info.category, 'kicker'); if (info.title) line(box, info.title, 'title-text'); });
+}
+function uptime() {
+  const since = preview ? Date.now() - 5025000 : state.live.startedAt;
+  const label = settings().uptime.label;
+  const p = present(since ? 'uptime' + label + lang() : null, box => { if (label) line(box, both('En vivo', 'Live'), 'kicker'); line(box, '', 'clock'); });
+  if (p) p.querySelector('.clock').textContent = clock((Date.now() - since) / 1000);
+}
+function counter() {
+  let list = settings().counters.filter(c => c.show);
+  if (preview && !list.length) list = [{ id:'a', name:'Muertes', value:7 }, { id:'b', name:'Wins', value:3 }];
+  const p = present(list.length ? JSON.stringify(list.map(c => [c.id, c.name])) : null, box => {
+    for (const c of list) { const one = element('div', '', 'count'); if (c.name) line(one, c.name, 'kicker'); one.append(element('b', String(c.value))); box.append(one); }
+  });
+  if (p) p.querySelectorAll('b').forEach((b, i) => {
+    const value = String(list[i].value);
+    if (b.textContent === value) return;
+    b.textContent = value;
+    b.classList.remove('bump');
+    void b.offsetWidth;
+    b.classList.add('bump');
+  });
+}
+
+// ---------- credits ----------
+let creditsKey;
+function credits() {
+  const names = (source, ...list) => list.map(author => ({ author, source }));
+  const c = preview ? { startedAt:Date.now() - 4000, until:Date.now() + 26000, support:names('Twitch', 'alan_92', 'NoahPlays', 'Clara'), raid:names('Twitch', 'AnaPlays'), follow:names('Kick', 'lucia_vt', 'el_pibe', 'ramiro') } : state.live.credits;
+  const key = c && (preview ? lang() : c.startedAt);
+  if (key === creditsKey) return;
+  creditsKey = key;
+  stage.replaceChildren();
+  if (!c) return;
+  const box = element('article', '', 'panel'), roll = element('div', '', 'roll');
+  line(roll, both('¡Gracias!', 'Thank you!'), 'headline');
+  for (const [group, es, en] of [['support', 'Apoyaron el stream', 'Supporters'], ['raid', 'Raids', 'Raids'], ['follow', 'Nuevos seguidores', 'New followers']]) {
+    if (!c[group].length) continue;
+    line(roll, es === en ? es : both(es, en), 'kicker');
+    for (const n of c[group]) { const row = element('div', '', 'person'); row.append(icon(n.source), element('bdi', n.author)); roll.append(row); }
+  }
+  box.append(roll);
+  stage.append(box);
+  // Joining late or reloading lands where the roll already is.
+  roll.animate([{ transform:'translateY(' + box.clientHeight + 'px)' }, { transform:'translateY(-' + roll.offsetHeight + 'px)' }],
+    { duration:c.until - c.startedAt, delay:c.startedAt - Date.now(), fill:'both', iterations:preview ? Infinity : 1 });
+}
+
+// ---------- starting, break, ending ----------
+const id = ['starting', 'brb', 'ending'].includes(params.get('id')) ? params.get('id') : 'brb';
+let screenKey;
+function screen() {
+  const s = state.settings.overlays.screens[id];
+  const info = ['Twitch', 'Kick', 'YouTube'].map(p => state.live.info[p]).find(i => i?.title || i?.category) || (preview ? { title:'Ranked con los pibes | !discord', category:'League of Legends' } : {});
+  const ends = preview ? Date.now() + 299000 : state.live.timers[id];
+  const left = ends - Date.now();
+  // Just past zero there is still something to say; long after, there isn't.
+  const time = !ends || left < -900000 ? '' : left > 0 ? clock(Math.ceil(left / 1000)) : both('¡Ya casi!', 'Any moment now');
+  const key = JSON.stringify([s, info, lang(), !!time]);
+  if (key !== screenKey) {
+    screenKey = key;
+    const parts = [];
+    const add = (text, className) => { if (text) { const e = element('div', text, className); e.dir = 'auto'; parts.push(e); } };
+    if (s.info) add(info.category, 'kicker');
+    if (lang() !== 'en') add(s.es, 'headline');
+    if (lang() !== 'es') add(s.en, lang() === 'both' && s.es ? 'second' : 'headline');
+    if (s.info) add(info.title, 'line');
+    add(s.line, 'line');
+    if (time) add(' ', 'left');
+    stage.replaceChildren();
+    if (parts.length) { const p = element('article', '', 'panel'); p.append(...parts); stage.append(p); }
+  }
+  const shown = stage.querySelector('.left');
+  if (shown && shown.textContent !== time) { shown.textContent = time; shown.classList.toggle('words', left <= 0); }
+}
+
+// ---------- poll ----------
+let pollKey;
+function poll() {
+  const p = preview ? { question:'¿Qué jugamos después?', phase:'open', endsAt:Date.now() + 42000, total:25, options:[{ text:'League of Legends', votes:14 }, { text:'Minecraft', votes:8 }, { text:'Dead by Daylight', votes:3 }] } : state.live.poll;
+  if (!p) { stage.replaceChildren(); pollKey = null; return; }
+  const key = p.question + p.options.map(o => o.text).join('|') + p.endsAt * !preview;
+  if (key !== pollKey) {
+    pollKey = key;
+    const panel = element('article', '', 'panel poll-card enter');
+    const q = element('h1', p.question);
+    q.dir = 'auto';
+    panel.append(q);
+    p.options.forEach((o, i) => {
+      const row = element('div', '', 'option');
+      const name = element('span', o.text, 'text');
+      name.dir = 'auto';
+      row.append(element('i'), element('b', String(i + 1)), name, element('span', '', 'percent'));
+      panel.append(row);
+    });
+    panel.append(element('footer'));
+    stage.replaceChildren(panel);
+  }
+  const best = Math.max(...p.options.map(o => o.votes));
+  stage.querySelectorAll('.option').forEach((row, i) => {
+    const share = p.total ? p.options[i].votes / p.total : 0;
+    row.querySelector('i').style.transform = 'scaleX(' + share + ')';
+    row.querySelector('.percent').textContent = Math.round(share * 100) + '%';
+    row.classList.toggle('winner', p.phase === 'done' && best > 0 && p.options[i].votes === best);
+  });
+  const n = p.options.length;
+  const votes = p.total + ' ' + both(p.total === 1 ? 'voto' : 'votos', p.total === 1 ? 'vote' : 'votes');
+  stage.querySelector('footer').textContent = p.phase === 'done' ? votes
+    : p.phase === 'closing' ? both('Cerrando…', 'Closing…') + ' · ' + votes
+      : both('Escribí 1–' + n, 'Type 1–' + n) + ' · ' + clock(Math.ceil((p.endsAt - Date.now()) / 1000)) + ' · ' + votes;
+}
+
+const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, counter, credits }[kind] || (() => {});
+
+// ---------- appearance ----------
+const fonts = {
+  segoe:['"Segoe UI Variable Text","Segoe UI",sans-serif'], bahnschrift:['Bahnschrift,"Segoe UI",sans-serif', '"Bahnschrift SemiCondensed",Bahnschrift,sans-serif'],
+  consolas:['Consolas,monospace'], georgia:['Georgia,serif']
+};
+const names = ['panel', 'text', 'muted', 'accent', 'track', 'fill', 'twitch', 'kick', 'youtube'];
+const looks = ['studio', 'daylight', 'pixel', 'print', 'trackside'];
+let lastStyle;
+// The look, then what was chosen for every overlay, then what was chosen for this one.
+function style() {
+  const o = settings(), mine = o.own[kind] || {}, root = document.documentElement;
+  const pick = k => mine[k] === '' || mine[k] == null ? o.style[k] : mine[k];
+  const chosen = Object.fromEntries(['accent', 'panel', 'opacity', 'radius', 'font', 'frame', 'motion'].map(k => [k, pick(k)]));
+  if (kind === 'song' && o.song.tint && tint) chosen.accent = tint;
+  const look = looks.includes(params.get('look')) ? params.get('look') : o.look;
+  const key = JSON.stringify([look, chosen, mine.scale, mine.align]);
+  if (key === lastStyle) return;
+  lastStyle = key;
+  root.removeAttribute('style');
+  root.dataset.look = look;
+  const now = getComputedStyle(root);
+  const base = Object.fromEntries(names.map(n => [n, now.getPropertyValue('--' + n).trim()]));
+  for (const [name, value] of Object.entries(tokens(base, chosen))) root.style.setProperty('--' + name, value);
+  if (chosen.radius != null) root.style.setProperty('--radius', chosen.radius + 'px');
+  if (fonts[chosen.font]) { root.style.setProperty('--font', fonts[chosen.font][0]); root.style.setProperty('--label', fonts[chosen.font].at(-1)); }
+  root.dataset.frame = chosen.frame || '';
+  root.dataset.motion = chosen.motion || '';
+  root.style.zoom = (mine.scale || 100) / 100;
+  root.style.setProperty('--side', { left:'flex-start', center:'center', right:'flex-end' }[mine.align]);
+}
+
+let chatLook;
+function apply(what) {
+  const o = state.settings.overlays;
+  style();
+  if (kind === 'chat') {
+    const look = JSON.stringify([o.chat, o.lang, state.settings.chat.ignore, state.live.chatHidden]);
+    if (what === 'hello' || look !== chatLook) { chatLook = look; redrawChat(); }
+  } else draw();
+}
+const state = connect({
+  change(what, s, detail) {
+    if (what === 'hello' || what === 'live') {
+      const examples = params.has('preview') || !!s.live.samples;
+      if (begun && examples !== preview) return location.reload();
+      begun = true;
+      preview = examples;
+      document.body.classList.toggle('preview', preview);
+    }
+    if (what === 'hello') { online = true; for (const [source, sets] of Object.entries(s.emotes)) maps[source] = catalog(sets); }
+    if (what === 'emotes') { maps[detail.source] = catalog(detail.sets); if (kind === 'chat') redrawChat(); return; }
+    if (what === 'clear') { s.items = []; for (const key of [...rows.keys()]) drop(key); return; }
+    apply(what);
+  },
+  item(m, s) {
+    const at = s.items.findIndex(i => i.key === m.key);
+    if (at < 0) s.items.push(m); else s.items[at] = m;
+    if (s.items.length > 100) s.items.shift();
+    if (!preview) receive(m);
+  },
+  remove(keys, why, s) {
+    for (const m of s.items) if (keys.includes(m.key)) m.removed = why;
+    for (const key of keys) drop(key);
+    if (card && keys.some(k => cardKey?.startsWith(k + '/'))) { card.remove(); card = null; cardKey = undefined; removing = true; }
+  },
+  link(up) {
+    online = up;
+    // Nobody can take a pinned message down while the program is closed, so it goes by itself.
+    if (!up && kind === 'featured') setTimeout(() => { if (!online && card) { card.remove(); card = null; cardKey = undefined; } }, 5000);
+  }
+});
+if (kind !== 'chat' && kind !== 'featured') setInterval(() => { if (state.settings) draw(); }, 250);

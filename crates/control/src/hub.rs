@@ -1,0 +1,1025 @@
+//! What every dock and overlay shares: recent chat, what is on stream now, connection state and saved
+//! settings. Changes are broadcast while the lock is held, so pages see them in order.
+
+use crate::bot::{self, Cmd};
+use crate::events::Signal;
+use crate::media::{self, Art};
+use crate::now;
+use crate::store::{PLATFORMS, SCREENS, Store};
+use axum::extract::ws::Utf8Bytes;
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+const HISTORY: usize = 400;
+/// Votes still count this long after the timer, because viewers see the stream late.
+const LATE_VOTES: i64 = 10_000;
+const RESULTS: i64 = 15_000;
+const SAMPLES: i64 = 5 * 60_000;
+
+pub struct Hub {
+    inner: Mutex<Inner>,
+    tx: broadcast::Sender<Utf8Bytes>,
+    bot: mpsc::UnboundedSender<Cmd>,
+    /// Name of the Windows credential that holds the Streamer.bot password.
+    pub credential: String,
+    /// Fixed address for this run (development and tests).
+    fixed_bot: Option<String>,
+}
+
+struct Inner {
+    store: Store,
+    items: VecDeque<Value>,
+    live: Value,
+    bot: Value,
+    layouts: Value,
+    broadcasts: Value,
+    emotes: Map<String, Value>,
+    /// Lower-case ids, logins and names of the streamer's own accounts, as "Platform/name".
+    own: Vec<String>,
+    votes: HashMap<String, usize>,
+    /// The song playing on this PC, and its cover.
+    music: Value,
+    art: Option<Art>,
+    /// Who followed, supported or raided during this stream, for the credits.
+    thanks: Vec<Value>,
+    /// When the last stream ended.
+    stopped: i64,
+}
+
+fn blank_live() -> Value {
+    let platforms: Map<String, Value> = PLATFORMS.iter()
+        .map(|p| (p.to_string(), json!({ "connected": null, "live": null, "viewers": null, "viewersAt": 0 }))).collect();
+    json!({
+        "platforms": platforms, "info": {}, "broadcast": "", "featured": null, "timers": {}, "poll": null,
+        "chatHidden": false, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null
+    })
+}
+
+pub type Reply = Result<Value, (u16, &'static str)>;
+
+impl Hub {
+    pub fn new(store: Store, credential: String, fixed_bot: Option<String>) -> (Arc<Hub>, mpsc::UnboundedReceiver<Cmd>) {
+        let (bot, rx) = mpsc::unbounded_channel();
+        let inner = Inner {
+            store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0,
+            bot: json!({ "state": "connecting", "version": null, "action": "unknown", "actionVersion": 0, "latest": bot::ACTION_VERSION }),
+            layouts: json!({ "online": false, "profiles": [], "active": null, "wanted": null, "locked": false, "since": 0 }),
+        };
+        let (tx, _) = broadcast::channel(512);
+        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot }), rx)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Callers hold the lock: that keeps the order pages see.
+    fn emit(&self, _held: &Inner, message: Value) {
+        let _ = self.tx.send(message.to_string().into());
+    }
+    fn emit_live(&self, s: &Inner) {
+        self.emit(s, json!({ "t": "live", "live": s.live }));
+    }
+    fn emit_bot(&self, s: &Inner) {
+        self.emit(s, json!({ "t": "bot", "bot": s.bot }));
+    }
+
+    /// The full state and every change after it, with nothing lost in between.
+    pub fn join(&self) -> (Utf8Bytes, broadcast::Receiver<Utf8Bytes>) {
+        let s = self.lock();
+        let hello = json!({
+            "t": "hello", "build": crate::BUILD.as_str(), "version": crate::VERSION, "now": now(), "settings": s.store.data, "live": s.live,
+            "bot": s.bot, "layouts": s.layouts, "broadcasts": s.broadcasts, "emotes": s.emotes, "items": s.items, "music": s.music,
+            "hasPassword": crate::secrets::read(&self.credential).is_some()
+        });
+        (hello.to_string().into(), self.tx.subscribe())
+    }
+
+    pub fn health(&self) -> Value {
+        let s = self.lock();
+        json!({ "app": "kosmik-control", "version": crate::VERSION, "streamerbot": s.bot["state"], "action": s.bot["action"] })
+    }
+    pub fn status(&self) -> String {
+        self.lock().bot["state"].as_str().unwrap_or("").to_string()
+    }
+
+    // ---------- settings ----------
+
+    pub fn patch(&self, patch: &Value) -> Reply {
+        let mut s = self.lock();
+        let address = s.store.data["bot"].clone();
+        s.store.patch(patch).map_err(|e| {
+            crate::log::line(format!("couldn't save control.json: {e}"));
+            (500, "not_saved")
+        })?;
+        self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
+        if s.store.data["bot"] != address {
+            let _ = self.bot.send(Cmd::Reconnect);
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn bot_url(&self) -> String {
+        if let Some(url) = &self.fixed_bot {
+            return url.clone();
+        }
+        let s = self.lock();
+        let b = &s.store.data["bot"];
+        format!("ws://{}:{}/", b["host"].as_str().unwrap_or("127.0.0.1"), b["port"])
+    }
+
+    pub fn password(&self, password: Option<&str>) -> Reply {
+        match password {
+            Some(p) if !p.is_empty() && p.len() <= 500 => {
+                if !crate::secrets::write(&self.credential, p) {
+                    return Err((500, "not_saved"));
+                }
+            }
+            Some(_) => return Err((400, "invalid")),
+            None => crate::secrets::forget(&self.credential),
+        }
+        let s = self.lock();
+        self.emit(&s, json!({ "t": "password", "saved": password.is_some() }));
+        let _ = self.bot.send(Cmd::Reconnect);
+        Ok(json!({ "ok": true }))
+    }
+    pub fn refresh(&self) {
+        let _ = self.bot.send(Cmd::Refresh);
+    }
+
+    // ---------- Streamer.bot ----------
+
+    pub fn bot_info(&self, info: &Value) {
+        let mut s = self.lock();
+        s.bot["version"] = info["version"].clone();
+    }
+    pub fn bot_online(&self, sources: Vec<String>) {
+        let mut s = self.lock();
+        s.bot["state"] = json!("online");
+        s.bot["sources"] = json!(sources);
+        self.emit_bot(&s);
+    }
+    pub fn bot_lost(&self, state: &str) {
+        let mut s = self.lock();
+        if s.bot["state"] == state {
+            return;
+        }
+        s.bot["state"] = json!(state);
+        s.bot["action"] = json!("unknown");
+        s.bot["actionVersion"] = json!(0);
+        // Nothing is known about the platforms without Streamer.bot: old numbers would look current.
+        for p in PLATFORMS {
+            s.live["platforms"][p] = json!({ "connected": null, "live": null, "viewers": null, "viewersAt": 0 });
+        }
+        self.emit_bot(&s);
+        self.emit_live(&s);
+    }
+    pub fn action_missing(&self, state: &str) {
+        let mut s = self.lock();
+        if s.bot["action"] != state {
+            s.bot["action"] = json!(state);
+            s.bot["actionVersion"] = json!(0);
+            self.emit_bot(&s);
+        }
+    }
+    pub fn action_ready(self: &Arc<Self>, version: i64, streaming: Option<bool>) {
+        let mut s = self.lock();
+        if streaming == Some(false) && !s.live["startedAt"].is_null() {
+            s.live["startedAt"] = Value::Null;
+            self.emit_live(&s);
+        }
+        if s.bot["action"] == "ready" && s.bot["actionVersion"] == version {
+            return;
+        }
+        s.bot["action"] = json!("ready");
+        s.bot["actionVersion"] = json!(version);
+        self.emit_bot(&s);
+        drop(s);
+        // Fill "on the channels now" so the docks can compare without a click.
+        for p in ["Twitch", "YouTube"] {
+            let hub = self.clone();
+            tokio::spawn(async move { hub.read_info(p).await });
+        }
+    }
+
+    pub fn accounts(&self, packet: &Value) {
+        let mut s = self.lock();
+        s.own.clear();
+        for p in PLATFORMS {
+            let account = &packet["platforms"][p.to_lowercase()];
+            for (k, v) in account.as_object().into_iter().flatten() {
+                if k.starts_with("broadcast") && ["Id", "Login", "Name", "User"].iter().any(|end| k.ends_with(end)) {
+                    let text = v.as_str().map(str::to_lowercase).unwrap_or_else(|| v.to_string());
+                    s.own.push(format!("{p}/{text}"));
+                }
+            }
+            let listed = |k: &str| packet[k].as_array().is_some_and(|l| l.iter().any(|x| x.as_str().is_some_and(|x| x.eq_ignore_ascii_case(p))));
+            let connected = if listed("connected") { json!(true) } else if listed("disconnected") { json!(false) } else { Value::Null };
+            // This snapshot can lag behind a chat-disconnected event, so it never turns one back on by itself
+            // unless the state was unknown; the matching "connected" event or a message does that.
+            if s.live["platforms"][p]["connected"].is_null() || connected == false {
+                s.live["platforms"][p]["connected"] = connected;
+            }
+        }
+        self.emit_live(&s);
+    }
+    pub fn emotes(&self, source: &str, sets: &Value) {
+        let mut s = self.lock();
+        s.emotes.insert(source.into(), sets.clone());
+        self.emit(&s, json!({ "t": "emotes", "source": source, "sets": sets }));
+    }
+    pub fn broadcasts(self: &Arc<Self>, list: &Value) {
+        let mut s = self.lock();
+        let usable: Vec<Value> = list.as_array().into_iter().flatten()
+            .filter(|b| b["id"].is_string() && !["complete", "revoked"].contains(&b["status"].as_str().unwrap_or("")))
+            .map(|b| json!({ "id": b["id"], "title": b["title"], "privacy": b["privacy"], "status": b["status"], "start": b["scheduledStartTime"] }))
+            .collect();
+        let chosen = s.live["broadcast"].as_str().unwrap_or("").to_string();
+        let still = usable.iter().any(|b| b["id"] == chosen.as_str());
+        // One broadcast needs no choice. With several, the streamer picks.
+        let next = if still { chosen.clone() } else if usable.len() == 1 { usable[0]["id"].as_str().unwrap_or("").into() } else { String::new() };
+        if s.broadcasts != json!(usable) {
+            s.broadcasts = json!(usable);
+            self.emit(&s, json!({ "t": "broadcasts", "broadcasts": s.broadcasts }));
+        }
+        if next != chosen {
+            s.live["broadcast"] = json!(next);
+            s.live["info"]["YouTube"] = Value::Null;
+            self.emit_live(&s);
+            drop(s);
+            let hub = self.clone();
+            tokio::spawn(async move { hub.read_info("YouTube").await });
+        }
+    }
+    pub fn choose_broadcast(self: &Arc<Self>, id: &str) -> Reply {
+        let mut s = self.lock();
+        if !id.is_empty() && !s.broadcasts.as_array().is_some_and(|l| l.iter().any(|b| b["id"] == id)) {
+            return Err((404, "gone"));
+        }
+        s.live["broadcast"] = json!(id);
+        s.live["info"]["YouTube"] = Value::Null;
+        self.emit_live(&s);
+        drop(s);
+        let hub = self.clone();
+        tokio::spawn(async move { hub.read_info("YouTube").await });
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Runs our Streamer.bot action, after any that are already waiting. Never retried: a lost reply doesn't
+    /// mean nothing happened.
+    pub async fn action(&self, payload: Value) -> Value {
+        let (reply, answer) = oneshot::channel();
+        if self.bot.send(Cmd::Action { payload, reply }).is_err() {
+            return json!({ "error": "disconnected" });
+        }
+        match tokio::time::timeout(Duration::from_secs(40), answer).await {
+            Ok(Ok(v)) => v,
+            Ok(Err(_)) => json!({ "error": "disconnected" }),
+            Err(_) => json!({ "error": "no_reply" }),
+        }
+    }
+
+    fn info(&self, source: &str, found: &Value) {
+        let mut s = self.lock();
+        let next = json!({ "title": found["title"], "category": found["category"] });
+        if s.live["info"][source] != next {
+            s.live["info"][source] = next;
+            self.emit_live(&s);
+        }
+    }
+    async fn read_info(&self, platform: &str) {
+        let broadcast = self.lock().live["broadcast"].as_str().unwrap_or("").to_string();
+        if platform == "YouTube" && broadcast.is_empty() {
+            return;
+        }
+        self.metadata(&json!({ "operation": "read", "platform": platform, "broadcast": broadcast })).await;
+    }
+    pub async fn metadata(&self, request: &Value) -> Value {
+        let mut payload = Map::new();
+        for k in ["operation", "platform", "broadcast", "account", "beforeTitle", "beforeCategory", "title", "category"] {
+            if !request[k].is_null() {
+                payload.insert(k.into(), request[k].clone());
+            }
+        }
+        let found = self.action(Value::Object(payload)).await;
+        let platform = request["platform"].as_str().unwrap_or("");
+        if request["operation"] == "read" && found["error"].is_null() && platform != "Kick" {
+            self.info(platform, &found);
+        }
+        // Kick can't be read back, so remember what it accepted.
+        if request["operation"] == "apply" && platform == "Kick" {
+            let mut known = self.lock().live["info"]["Kick"].clone();
+            for k in ["title", "category"] {
+                if found[format!("{k}Accepted")] == true {
+                    known[k] = request[k].clone();
+                }
+            }
+            if known.is_object() {
+                self.info("Kick", &known);
+            }
+        }
+        found
+    }
+
+    // ---------- chat ----------
+
+    pub fn signal(&self, signal: Signal) {
+        let mut s = self.lock();
+        match signal {
+            Signal::Item(item) => self.receive(&mut s, item),
+            Signal::Delete(key) => self.remove(&mut s, "deleted", |i| i["key"] == key.as_str()),
+            Signal::Purge { source, id, login } => self.purge(&mut s, &source, &id, &login),
+            Signal::Clear(source) => self.remove(&mut s, "cleared", |i| i["kind"] == "chat" && i["source"] == source.as_str()),
+            Signal::Platform(source, patch) => {
+                let mut changed = false;
+                for (k, v) in patch.as_object().into_iter().flatten() {
+                    changed |= s.live["platforms"][&source][k] != *v;
+                    s.live["platforms"][&source][k] = v.clone();
+                }
+                if changed {
+                    self.emit_live(&s);
+                }
+            }
+            Signal::Info(source, info) => {
+                s.live["info"][&source] = info;
+                self.emit_live(&s);
+            }
+            Signal::Streaming(on) => {
+                // Back after a crash or a short cut: still the same stream for the credits.
+                if on && s.live["startedAt"].is_null() && now() - s.stopped > 15 * 60_000 {
+                    s.thanks.clear();
+                }
+                if !on {
+                    s.stopped = now();
+                }
+                s.live["startedAt"] = if on { json!(now()) } else { Value::Null };
+                s.live["samples"] = Value::Null;
+                self.emit_live(&s);
+            }
+            Signal::Ad(seconds) => {
+                s.live["ad"] = json!({ "until": now() + seconds.clamp(0, 600) * 1000 });
+                self.emit_live(&s);
+            }
+            Signal::Broadcasts => {}
+        }
+    }
+
+    fn receive(&self, s: &mut Inner, mut item: Value) {
+        let key = item["key"].clone();
+        if s.items.iter().any(|i| i["key"] == key) {
+            return;
+        }
+        let source = item["source"].as_str().unwrap_or("").to_string();
+        if item["kind"] == "chat" {
+            let named = |k: &str| s.own.contains(&format!("{source}/{}", item[k].as_str().unwrap_or("?").to_lowercase()));
+            let own = item["owner"] == true || named("userId") || named("login");
+            item["own"] = json!(own);
+            if own {
+                // The same words sent to three chats come back three times: show one row with three badges.
+                let since = now() - 15_000;
+                let twin = s.items.iter().rposition(|i| {
+                    i["own"] == true && i["text"] == item["text"] && i["at"].as_i64() >= Some(since) && i["source"] != item["source"]
+                        && !i["also"].as_array().is_some_and(|a| a.contains(&item["source"]))
+                });
+                if let Some(at) = twin {
+                    let twin = &mut s.items[at];
+                    match twin["also"].as_array_mut() {
+                        Some(also) => also.push(item["source"].clone()),
+                        None => twin["also"] = json!([item["source"]]),
+                    }
+                    let row = twin.clone();
+                    self.emit(s, json!({ "t": "item", "item": row }));
+                    return;
+                }
+            }
+            // "@channel" on any platform asks for the streamer.
+            let mentioned = !own && item["text"].as_str().unwrap_or("").to_lowercase().split_whitespace()
+                .filter_map(|w| w.strip_prefix('@')).map(|w| w.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+                .any(|w| s.own.iter().any(|o| o.split_once('/').is_some_and(|(_, name)| name == w)));
+            if mentioned {
+                item["highlight"] = json!(true);
+            }
+            if item["test"] != true && vote(s, &item) {
+                item["vote"] = json!(true);
+            }
+            if PLATFORMS.contains(&source.as_str()) && s.live["platforms"][&source]["connected"] != true && item["test"] != true {
+                s.live["platforms"][&source]["connected"] = json!(true);
+                self.emit_live(s);
+            }
+        }
+        if item["kind"] == "event" && item["test"] != true && item["anonymous"] != true && item["author"] != "" && item["type"] != "reward" {
+            let group = match item["type"].as_str() { Some("raid") => "raid", Some("follow" | "subscriber") => "follow", _ => "support" };
+            let entry = json!({ "group": group, "source": source, "author": item["author"], "userId": item["userId"], "login": item["login"] });
+            if s.thanks.len() < 1000 && !s.thanks.iter().any(|t| t["group"] == group && t["source"] == entry["source"] && t["author"] == entry["author"]) {
+                s.thanks.push(entry);
+            }
+        }
+        s.items.push_back(item.clone());
+        if s.items.len() > HISTORY {
+            // A busy chat doesn't push the activity out: the oldest message goes first, unless activity alone fills its part.
+            let event = |i: &Value| i["kind"] == "event";
+            let full = s.items.iter().filter(|i| event(i)).count() > HISTORY / 4;
+            let old = s.items.iter().position(|i| event(i) == full).unwrap_or(0);
+            s.items.remove(old);
+        }
+        self.emit(s, json!({ "t": "item", "item": item }));
+    }
+
+    /// Marks rows as removed. Docks dim them; overlays drop them at once.
+    fn remove(&self, s: &mut Inner, why: &str, matches: impl Fn(&Value) -> bool) {
+        let mut keys = vec![];
+        for i in s.items.iter_mut().filter(|i| i["removed"].is_null() && matches(i)) {
+            i["removed"] = json!(why);
+            keys.push(i["key"].clone());
+        }
+        if s.live["featured"].is_object() && matches(&s.live["featured"]["item"]) {
+            s.live["featured"] = Value::Null;
+            self.emit_live(s);
+        }
+        if !keys.is_empty() {
+            self.emit(s, json!({ "t": "remove", "keys": keys, "why": why }));
+        }
+    }
+    fn purge(&self, s: &mut Inner, source: &str, id: &str, login: &str) {
+        // Somebody banned doesn't belong in the credits either.
+        s.thanks.retain(|t| t["source"] != source || !((!id.is_empty() && t["userId"] == id)
+            || (!login.is_empty() && ["login", "author"].iter().any(|k| t[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login))))));
+        self.remove(s, "banned", |i| {
+            i["kind"] == "chat" && i["source"] == source
+                && ((!id.is_empty() && i["userId"] == id)
+                    || (!login.is_empty() && ["login", "author"].iter().any(|k| i[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login)))))
+        });
+    }
+
+    fn find(&self, key: &str) -> Result<Value, (u16, &'static str)> {
+        self.lock().items.iter().find(|i| i["key"] == key).cloned().ok_or((404, "gone"))
+    }
+
+    pub fn done(&self, key: &str, done: bool) -> Reply {
+        let mut s = self.lock();
+        let item = s.items.iter_mut().find(|i| i["key"] == key).ok_or((404, "gone"))?;
+        item["done"] = json!(done);
+        self.emit(&s, json!({ "t": "done", "key": key, "done": done }));
+        Ok(json!({ "ok": true }))
+    }
+    pub fn clear(&self) -> Reply {
+        let mut s = self.lock();
+        s.items.clear();
+        self.emit(&s, json!({ "t": "clear" }));
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Sends one message to the chosen chats. Each result is reported on its own.
+    pub async fn send(&self, body: &Value) -> Reply {
+        let text = body["text"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            return Err((400, "empty"));
+        }
+        let reply = match body["reply"].as_str() {
+            Some(key) => Some(self.find(key)?),
+            None => None,
+        };
+        let targets: Vec<&str> = match &reply {
+            // A reply goes to the chat it came from and nowhere else.
+            Some(m) => PLATFORMS.into_iter().filter(|p| m["source"] == *p).collect(),
+            None => PLATFORMS.into_iter().filter(|p| body["platforms"].as_array().is_some_and(|l| l.iter().any(|x| x == p))).collect(),
+        };
+        if targets.is_empty() {
+            return Err((400, "no_target"));
+        }
+        let broadcast = self.lock().live["broadcast"].clone();
+        let sends = targets.iter().map(|p| {
+            // YouTube has no replies: name the person instead.
+            let (text, thread) = match &reply {
+                Some(m) if *p == "YouTube" => (format!("@{} {text}", m["author"].as_str().unwrap_or("").trim_start_matches('@')), Value::Null),
+                Some(m) => (text.clone(), m["id"].clone()),
+                None => (text.clone(), Value::Null),
+            };
+            let (platform, broadcast) = (p.to_string(), broadcast.clone());
+            async move {
+                let limit = if platform == "YouTube" { 200 } else { 500 };
+                let result = if text.chars().count() > limit {
+                    json!({ "error": "too_long" })
+                } else {
+                    self.action(json!({ "operation": "send", "platform": platform, "text": text, "message": thread, "broadcast": broadcast })).await
+                };
+                (platform, result)
+            }
+        });
+        let results: Map<String, Value> = futures_util::future::join_all(sends).await.into_iter().collect();
+        if reply.is_some() && results.values().all(|r| r["error"].is_null()) {
+            let _ = self.done(body["reply"].as_str().unwrap_or(""), true);
+        }
+        Ok(Value::Object(results))
+    }
+
+    /// The overlay is cleaned first, whatever the platform answers.
+    pub async fn moderate(&self, key: &str, act: &str) -> Reply {
+        let m = self.find(key)?;
+        let source = m["source"].as_str().unwrap_or("").to_string();
+        let (id, login) = (m["userId"].as_str().unwrap_or(""), m["login"].as_str().unwrap_or(""));
+        match act {
+            "hide" | "delete" => {
+                let mut s = self.lock();
+                self.remove(&mut s, if act == "hide" { "hidden" } else { "deleted" }, |i| i["key"] == key);
+            }
+            "timeout" | "ban" if m["kind"] == "chat" && m["own"] != true => {
+                let mut s = self.lock();
+                self.purge(&mut s, &source, id, login);
+            }
+            _ => return Err((400, "invalid")),
+        }
+        if act == "hide" || m["test"] == true {
+            return Ok(json!({ "ok": true }));
+        }
+        let broadcast = self.lock().live["broadcast"].clone();
+        let result = self.action(json!({
+            "operation": act, "platform": source, "message": m["id"], "user": id, "login": login, "seconds": 600, "broadcast": broadcast
+        })).await;
+        Ok(result)
+    }
+
+    // ---------- on stream ----------
+
+    pub fn feature(&self, body: &Value) -> Reply {
+        let mut s = self.lock();
+        let seconds = body["seconds"].as_i64().unwrap_or_else(|| s.store.data["overlays"]["featured"]["seconds"].as_i64().unwrap_or(12)).clamp(0, 600);
+        let item = if body["sample"] == true {
+            json!({ "key": "sample", "kind": "chat", "source": "Twitch", "author": "Kosmik", "color": "#b79cff", "text": "¡Prueba en el stream! Kappa Test on stream", "at": now() })
+        } else {
+            match body["key"].as_str() {
+                Some(key) => {
+                    let i = s.items.iter().find(|i| i["key"] == key).ok_or((404, "gone"))?;
+                    if !i["removed"].is_null() {
+                        return Err((409, "removed"));
+                    }
+                    i.clone()
+                }
+                None => {
+                    s.live["featured"] = Value::Null;
+                    self.emit_live(&s);
+                    return Ok(json!({ "ok": true }));
+                }
+            }
+        };
+        // 0 seconds pins it until it is hidden by hand.
+        s.live["featured"] = json!({ "item": item, "shownAt": now(), "until": if seconds == 0 { Value::Null } else { json!(now() + seconds * 1000) } });
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn timer(&self, body: &Value) -> Reply {
+        let screen = body["screen"].as_str().filter(|s| *s == "timer" || SCREENS.contains(s)).ok_or((400, "invalid"))?;
+        let mut s = self.lock();
+        let current = s.live["timers"][screen].as_i64().filter(|t| *t > now());
+        s.live["timers"][screen] = match (body["seconds"].as_i64(), body["add"].as_i64()) {
+            (Some(n), _) => json!(now() + n.clamp(1, 36_000) * 1000),
+            (None, Some(n)) => json!((current.unwrap_or_else(now) + n * 1000).clamp(now(), now() + 36_000_000)),
+            _ => Value::Null,
+        };
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Quick clicks from two docks must all count, so the sum happens here.
+    pub fn count(&self, body: &Value) -> Reply {
+        let mut s = self.lock();
+        let mut list = s.store.data["overlays"]["counters"].clone();
+        let one = list.as_array_mut().into_iter().flatten().find(|c| c["id"] == body["id"]).ok_or((404, "invalid"))?;
+        let value = body["to"].as_i64().unwrap_or_else(|| one["value"].as_i64().unwrap_or(0).saturating_add(body["by"].as_i64().unwrap_or(1)));
+        one["value"] = json!(value.clamp(0, 99_999));
+        s.store.patch(&json!({ "overlays": { "counters": list } })).map_err(|_| (500, "not_saved"))?;
+        self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Rolls once. The overlay works out the speed from how long it has.
+    /// Sample content in every overlay, to place them in OBS. Returns when it ends.
+    pub fn samples(&self, on: bool) -> i64 {
+        let mut s = self.lock();
+        s.live["samples"] = if on { json!(now() + SAMPLES) } else { Value::Null };
+        self.emit_live(&s);
+        s.live["samples"].as_i64().unwrap_or(0)
+    }
+    pub fn sampling(&self) -> i64 {
+        self.lock().live["samples"].as_i64().unwrap_or(0)
+    }
+
+    pub fn credits(&self, show: bool) -> Reply {
+        let mut s = self.lock();
+        s.live["credits"] = if show {
+            if s.thanks.is_empty() {
+                return Err((409, "no_credits"));
+            }
+            let names = |g: &str| s.thanks.iter().filter(|t| t["group"] == g).map(|t| json!({ "author": t["author"], "source": t["source"] })).collect::<Vec<_>>();
+            let seconds = (15 + s.thanks.len() as i64 * 7 / 10).min(180);
+            json!({ "support": names("support"), "raid": names("raid"), "follow": names("follow"), "startedAt": now(), "until": now() + seconds * 1000 })
+        } else {
+            Value::Null
+        };
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn hide_chat(&self, hidden: bool) -> Reply {
+        let mut s = self.lock();
+        s.live["chatHidden"] = json!(hidden);
+        if hidden {
+            s.live["featured"] = Value::Null;
+        }
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Remembers which game suggestion was used or dismissed, for every dock.
+    pub fn handled(&self, profile: &Value) -> Reply {
+        let mut s = self.lock();
+        s.live["handled"] = json!(profile.as_str());
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn poll(&self, body: &Value) -> Reply {
+        let mut s = self.lock();
+        match body["do"].as_str() {
+            Some("start") => {
+                let clean = |v: &Value, max: usize| v.as_str().unwrap_or("").trim().chars().filter(|c| !c.is_control()).take(max).collect::<String>();
+                let options: Vec<Value> = body["options"].as_array().into_iter().flatten().map(|o| clean(o, 60)).filter(|o| !o.is_empty())
+                    .take(5).map(|o| json!({ "text": o, "votes": 0 })).collect();
+                let question = clean(&body["question"], 120);
+                if question.is_empty() || options.len() < 2 {
+                    return Err((400, "poll_incomplete"));
+                }
+                let seconds = body["seconds"].as_i64().unwrap_or(60).clamp(10, 900);
+                s.votes.clear();
+                s.live["poll"] = json!({ "question": question, "options": options, "total": 0, "phase": "open", "endsAt": now() + seconds * 1000, "hideAt": null });
+            }
+            Some("end") if s.live["poll"].is_object() => finish(&mut s),
+            Some("hide") => s.live["poll"] = Value::Null,
+            _ => return Err((409, "invalid")),
+        }
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn tick(&self, votes_changed: &mut usize) {
+        let mut s = self.lock();
+        let t = now();
+        let mut changed = false;
+        if s.live["featured"]["until"].as_i64().is_some_and(|u| u <= t) {
+            s.live["featured"] = Value::Null;
+            changed = true;
+        }
+        if s.live["credits"]["until"].as_i64().is_some_and(|u| u <= t) {
+            s.live["credits"] = Value::Null;
+            changed = true;
+        }
+        if s.live["samples"].as_i64().is_some_and(|u| u <= t) {
+            s.live["samples"] = Value::Null;
+            changed = true;
+        }
+        if s.live["poll"].is_object() {
+            let ends = s.live["poll"]["endsAt"].as_i64().unwrap_or(0);
+            match s.live["poll"]["phase"].as_str() {
+                Some("open") if ends <= t => { s.live["poll"]["phase"] = json!("closing"); changed = true; }
+                Some("closing") if ends + LATE_VOTES <= t => { finish(&mut s); changed = true; }
+                Some("done") if s.live["poll"]["hideAt"].as_i64().is_some_and(|h| h <= t) => { s.live["poll"] = Value::Null; changed = true; }
+                _ => {}
+            }
+            let count = tally(&mut s);
+            changed |= count != *votes_changed;
+            *votes_changed = count;
+        }
+        if changed {
+            self.emit_live(&s);
+        }
+    }
+
+    // ---------- music ----------
+
+    pub fn any_player(&self) -> bool {
+        self.lock().store.data["overlays"]["song"]["any"] == true
+    }
+    pub fn music(&self, mut song: Value, art: Option<Art>) {
+        let mut s = self.lock();
+        let same = ["title", "artist", "album"].iter().all(|k| s.music[k] == song[k]);
+        if song.is_object() {
+            song["art"] = match &art {
+                Some(a) => json!(a.id),
+                None if same => s.music["art"].clone(),
+                None => Value::Null,
+            };
+        }
+        if let Some(a) = art {
+            s.art = Some(a);
+        }
+        if media::differs(&s.music, &song) || s.music["art"] != song["art"] {
+            s.music = song;
+            self.emit(&s, json!({ "t": "music", "music": s.music }));
+        }
+    }
+    pub fn art(&self, id: &str) -> Option<(&'static str, Vec<u8>)> {
+        self.lock().art.as_ref().filter(|a| a.id == id).map(|a| (a.mime, a.bytes.clone()))
+    }
+
+    // ---------- Twitch tools ----------
+
+    pub async fn moment(&self, note: &str) -> Reply {
+        let (at, offset, game, clip) = {
+            let s = self.lock();
+            let at = now();
+            let game = PLATFORMS.iter().find_map(|p| s.live["info"][p]["category"].as_str().filter(|c| !c.is_empty())).unwrap_or("").to_string();
+            (at, s.live["startedAt"].as_i64().map(|t| (at - t) / 1000), game, s.store.data["clip"] == true)
+        };
+        // Saved locally first: the note survives even if Twitch refuses the marker.
+        let save = |marker: bool, url: &str| {
+            let mut list = self.lock().store.data["moments"].as_array().cloned().unwrap_or_default();
+            list.retain(|m| m["at"] != at);
+            list.push(json!({ "at": at, "offset": offset, "note": note, "game": game, "marker": marker, "clip": url }));
+            self.patch(&json!({ "moments": list }))
+        };
+        save(false, "")?;
+        let result = self.action(json!({ "operation": "moment", "platform": "Twitch", "text": note, "clip": clip })).await;
+        save(result["marker"] == true, result["clip"].as_str().unwrap_or(""))?;
+        Ok(result)
+    }
+
+    pub async fn twitch(&self, body: &Value) -> Reply {
+        let login: String = body["login"].as_str().unwrap_or("").trim().trim_start_matches('@').chars().take(25).collect();
+        let valid = !login.is_empty() && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let payload = match body["do"].as_str() {
+            Some("ad") => json!({ "operation": "ad", "platform": "Twitch", "seconds": body["seconds"].as_i64().unwrap_or(60).clamp(30, 180) }),
+            Some(op @ ("raid" | "shoutout")) if valid => json!({ "operation": op, "platform": "Twitch", "login": login }),
+            Some("unraid") => json!({ "operation": "unraid", "platform": "Twitch" }),
+            _ => return Err((400, "invalid")),
+        };
+        Ok(self.action(payload).await)
+    }
+
+    // ---------- Layouts ----------
+
+    pub fn layouts(&self, mut view: Value) {
+        let mut s = self.lock();
+        let same = ["online", "active", "wanted"].iter().all(|k| s.layouts[*k] == view[*k]);
+        view["since"] = if same { s.layouts["since"].clone() } else { json!(now()) };
+        if s.layouts != view {
+            s.layouts = view;
+            self.emit(&s, json!({ "t": "layouts", "layouts": s.layouts }));
+        }
+    }
+}
+
+fn vote(s: &mut Inner, item: &Value) -> bool {
+    if !matches!(s.live["poll"]["phase"].as_str(), Some("open" | "closing")) {
+        return false;
+    }
+    let text = item["text"].as_str().unwrap_or("").trim();
+    let text = text.strip_prefix('!').unwrap_or(text);
+    let options = s.live["poll"]["options"].as_array().map_or(0, Vec::len);
+    let Some(n) = text.parse::<usize>().ok().filter(|n| text.len() == 1 && (1..=options).contains(n)) else { return false };
+    let who = [&item["userId"], &item["login"], &item["author"]].into_iter().filter_map(Value::as_str).find(|v| !v.is_empty()).unwrap_or("");
+    // One vote per account. A later vote replaces the earlier one.
+    s.votes.insert(format!("{}/{who}", item["source"].as_str().unwrap_or("")), n - 1);
+    true
+}
+/// Counts the votes into the poll and returns a number that changes when any vote does.
+fn tally(s: &mut Inner) -> usize {
+    let mut counts = [0usize; 5];
+    for n in s.votes.values() {
+        counts[*n] += 1;
+    }
+    if s.live["poll"]["phase"] != "done" {
+        for (i, o) in s.live["poll"]["options"].as_array_mut().into_iter().flatten().enumerate() {
+            o["votes"] = json!(counts[i]);
+        }
+        s.live["poll"]["total"] = json!(s.votes.len());
+    }
+    counts.iter().fold(0, |sum, n| sum.wrapping_mul(100_003).wrapping_add(*n))
+}
+fn finish(s: &mut Inner) {
+    tally(s);
+    s.live["poll"]["phase"] = json!("done");
+    s.live["poll"]["hideAt"] = json!(now() + RESULTS);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events;
+
+    fn hub() -> (Arc<Hub>, mpsc::UnboundedReceiver<Cmd>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kc-hub-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hub, rx) = Hub::new(Store::load(&dir), format!("Kosmik Control test {}", dir.display()), None);
+        (hub, rx, dir)
+    }
+    fn say(hub: &Hub, source: &str, id: &str, user: &str, text: &str) {
+        let kind = if source == "YouTube" { "Message" } else { "ChatMessage" };
+        for s in events::read(source, kind, &json!({"messageId":id,"eventId":id,"text":text,"message":text,"user":{"id":user,"login":user,"name":user}}), now()) {
+            hub.signal(s);
+        }
+    }
+
+    #[test]
+    fn a_ban_removes_every_row_and_the_featured_message_on_that_platform_only() {
+        let (hub, _rx, _) = hub();
+        say(&hub, "Twitch", "1", "troll", "a");
+        say(&hub, "Twitch", "2", "troll", "b");
+        say(&hub, "Kick", "3", "troll", "c");
+        hub.feature(&json!({"key":"Twitch/2"})).unwrap();
+        hub.signal(Signal::Purge { source: "Twitch".into(), id: "troll".into(), login: String::new() });
+        let s = hub.lock();
+        assert_eq!(s.items.iter().map(|i| i["removed"].is_null()).collect::<Vec<_>>(), [false, false, true]);
+        assert!(s.live["featured"].is_null());
+        drop(s);
+        assert_eq!(hub.feature(&json!({"key":"Twitch/2"})), Err((409, "removed")));
+    }
+
+    #[test]
+    fn credits_thank_everyone_once_except_whoever_was_banned() {
+        let (hub, _rx, _) = hub();
+        assert_eq!(hub.credits(true), Err((409, "no_credits")));
+        for (kind, id, name) in [("Sub", "1", "Ana"), ("Cheer", "2", "Ana"), ("Follow", "3", "Troll"), ("Raid", "4", "Beto")] {
+            let data = json!({"eventId":id,"user":{"id":name,"name":name,"login":name},"targetUser":{"id":name,"name":name},"from_broadcaster_user_name":name});
+            for s in events::read("Twitch", kind, &data, now()) { hub.signal(s); }
+        }
+        hub.signal(Signal::Purge { source: "Twitch".into(), id: String::new(), login: "troll".into() });
+        hub.credits(true).unwrap();
+        // A cut in the middle keeps the names; a new stream starts clean.
+        hub.lock().stopped = now();
+        hub.signal(Signal::Streaming(true));
+        assert_eq!(hub.lock().thanks.len(), 2);
+        hub.signal(Signal::Streaming(false));
+        hub.lock().stopped = 0;
+        hub.signal(Signal::Streaming(true));
+        assert!(hub.lock().thanks.is_empty());
+        let c = hub.lock().live["credits"].clone();
+        assert_eq!((c["support"].as_array().unwrap().len(), c["raid"][0]["author"].as_str(), c["follow"].as_array().unwrap().len()), (1, Some("Beto"), 0));
+    }
+
+    #[test]
+    fn samples_end_by_themselves_and_when_the_stream_starts() {
+        let (hub, _rx, _) = hub();
+        assert!(hub.samples(true) > now() && hub.sampling() > 0);
+        hub.signal(Signal::Streaming(true));
+        assert_eq!(hub.sampling(), 0);
+        hub.samples(true);
+        hub.lock().live["samples"] = json!(now() - 1);
+        hub.tick(&mut 0);
+        assert_eq!(hub.sampling(), 0);
+    }
+
+    #[test]
+    fn every_click_on_a_counter_counts() {
+        let (hub, _rx, _) = hub();
+        hub.patch(&json!({"overlays":{"counters":[{"id":"a","name":"Muertes","value":1}]}})).unwrap();
+        for by in [1, 1, -1] { hub.count(&json!({"id":"a","by":by})).unwrap(); }
+        assert_eq!(hub.lock().store.data["overlays"]["counters"][0]["value"], 2);
+        hub.count(&json!({"id":"a","by":-9})).unwrap();
+        assert_eq!(hub.lock().store.data["overlays"]["counters"][0]["value"], 0);
+        assert_eq!(hub.count(&json!({"id":"b"})), Err((404, "invalid")));
+    }
+
+    #[test]
+    fn a_song_keeps_its_cover_and_never_borrows_the_last_one() {
+        let (hub, _rx, _) = hub();
+        let art = |id: &str| Some(Art { id: id.into(), mime: "image/png", bytes: vec![1] });
+        let song = |t: &str| json!({"title":t,"artist":"x","album":"","playing":true,"position":0,"at":0,"duration":1});
+        hub.music(song("one"), art("a"));
+        hub.music(song("one"), None);
+        assert_eq!(hub.lock().music["art"], "a");
+        assert!(hub.art("a").is_some() && hub.art("b").is_none());
+        hub.music(song("two"), None);
+        assert!(hub.lock().music["art"].is_null());
+        hub.music(Value::Null, None);
+        assert!(hub.lock().music.is_null());
+    }
+
+    #[test]
+    fn mentioning_the_channel_highlights_the_message() {
+        let (hub, _rx, _) = hub();
+        hub.accounts(&json!({"platforms":{"twitch":{"broadcastUser":"Kosmik"}},"connected":["twitch"]}));
+        for (id, text) in [("1", "hola @kosmik, buenas"), ("2", "@kosmikfan hola"), ("3", "kosmik")] {
+            say(&hub, "Kick", id, "ana", text);
+        }
+        assert_eq!(hub.lock().items.iter().map(|i| i["highlight"] == true).collect::<Vec<_>>(), [true, false, false]);
+    }
+
+    #[test]
+    fn a_busy_chat_keeps_the_activity() {
+        let (hub, _rx, _) = hub();
+        hub.signal(Signal::Item(json!({"kind":"event","key":"follow","source":"Kick","type":"follow","author":"Ana"})));
+        for i in 0..HISTORY + 50 {
+            say(&hub, "Twitch", &i.to_string(), "ana", "hola");
+        }
+        let s = hub.lock();
+        assert_eq!((s.items.len(), &s.items[0]["key"]), (HISTORY, &json!("follow")));
+    }
+
+    #[test]
+    fn own_words_sent_everywhere_become_one_row() {
+        let (hub, _rx, _) = hub();
+        hub.accounts(&json!({"platforms":{"twitch":{"broadcastUserId":7},"kick":{"broadcasterLogin":"Me"},"youtube":{"broadcastUserId":"UC1"}},"connected":["twitch"],"disconnected":["kick"]}));
+        say(&hub, "Twitch", "1", "7", "hola");
+        say(&hub, "Kick", "2", "me", "hola");
+        say(&hub, "YouTube", "3", "UC1", "hola");
+        say(&hub, "Kick", "4", "someone", "hola");
+        let s = hub.lock();
+        assert_eq!(s.items.len(), 2);
+        assert_eq!(s.items[0]["also"], json!(["Kick", "YouTube"]));
+        assert!(s.items[1]["own"] == false && s.live["platforms"]["Kick"]["connected"] == true);
+    }
+
+    #[test]
+    fn polls_count_one_changeable_vote_per_account_across_platforms() {
+        let (hub, _rx, _) = hub();
+        assert!(hub.poll(&json!({"do":"start","question":"?","options":["a"]})).is_err());
+        hub.poll(&json!({"do":"start","question":"¿Qué jugamos?","options":["LoL","Minecraft"," "],"seconds":60})).unwrap();
+        say(&hub, "Twitch", "1", "ana", "1");
+        say(&hub, "Twitch", "2", "ana", "!2");
+        say(&hub, "Kick", "3", "ana", "2");
+        say(&hub, "YouTube", "4", "bob", "1 obvio");
+        say(&hub, "YouTube", "5", "bob", "3");
+        let mut seen = 0;
+        hub.tick(&mut seen);
+        let poll = hub.lock().live["poll"].clone();
+        assert_eq!((poll["options"][0]["votes"].as_i64(), poll["options"][1]["votes"].as_i64(), poll["total"].as_i64()), (Some(0), Some(2), Some(2)));
+        hub.poll(&json!({"do":"end"})).unwrap();
+        say(&hub, "Kick", "6", "late", "1");
+        hub.tick(&mut seen);
+        assert_eq!(hub.lock().live["poll"]["total"], 2);
+    }
+
+    #[test]
+    fn one_broadcast_is_chosen_alone_but_several_wait_for_a_choice() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in = rt.enter();
+        let (hub, _rx, _) = hub();
+        hub.broadcasts(&json!([{"id":"a","status":"live"},{"id":"old","status":"complete"}]));
+        assert_eq!(hub.lock().live["broadcast"], "a");
+        hub.broadcasts(&json!([{"id":"b"},{"id":"c"}]));
+        assert_eq!(hub.lock().live["broadcast"], "");
+        assert!(hub.choose_broadcast("a").is_err());
+        hub.choose_broadcast("c").unwrap();
+        hub.broadcasts(&json!([{"id":"b"},{"id":"c"}]));
+        assert_eq!(hub.lock().live["broadcast"], "c");
+    }
+
+    #[test]
+    fn featured_and_timers_expire_or_stay_as_asked() {
+        let (hub, _rx, _) = hub();
+        say(&hub, "Twitch", "1", "ana", "hola");
+        hub.feature(&json!({"key":"Twitch/1","seconds":0})).unwrap();
+        hub.tick(&mut 0);
+        assert!(hub.lock().live["featured"].is_object());
+        hub.lock().live["featured"]["until"] = json!(now() - 1);
+        hub.tick(&mut 0);
+        assert!(hub.lock().live["featured"].is_null());
+        hub.timer(&json!({"screen":"brb","seconds":60})).unwrap();
+        hub.timer(&json!({"screen":"brb","add":60})).unwrap();
+        let left = hub.lock().live["timers"]["brb"].as_i64().unwrap() - now();
+        assert!((118_000..=120_000).contains(&left));
+        assert!(hub.timer(&json!({"screen":"nope","seconds":5})).is_err());
+        hub.timer(&json!({"screen":"brb"})).unwrap();
+        assert!(hub.lock().live["timers"]["brb"].is_null());
+    }
+
+    #[tokio::test]
+    async fn replies_go_only_to_their_own_chat_and_failures_stay_separate() {
+        let (hub, mut rx, _) = hub();
+        say(&hub, "YouTube", "y", "ana", "hola?");
+        let seen = tokio::spawn(async move {
+            let mut seen = vec![];
+            while let Some(cmd) = rx.recv().await {
+                if let Cmd::Action { payload, reply } = cmd {
+                    let _ = reply.send(if payload["platform"] == "Kick" { json!({"error":"failed"}) } else { json!({}) });
+                    seen.push(payload);
+                }
+                if seen.len() == 4 { break }
+            }
+            seen
+        });
+        hub.send(&json!({"text":"buenas","reply":"YouTube/y","platforms":["Twitch","Kick"]})).await.unwrap();
+        let all = hub.send(&json!({"text":"x".repeat(100),"platforms":["Twitch","Kick","YouTube"]})).await.unwrap();
+        let seen = seen.await.unwrap();
+        assert_eq!((seen[0]["platform"].as_str(), seen[0]["text"].as_str()), (Some("YouTube"), Some("@ana buenas")));
+        assert!(all["Kick"]["error"] == "failed" && all["Twitch"]["error"].is_null());
+        assert_eq!(hub.lock().items[0]["done"], true);
+        let long = hub.send(&json!({"text":"x".repeat(201),"platforms":["YouTube"]})).await.unwrap();
+        assert_eq!(long["YouTube"]["error"], "too_long");
+        assert!(hub.send(&json!({"text":"x","platforms":["Discord"]})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn moderation_cleans_the_overlay_even_when_the_platform_refuses() {
+        let (hub, rx, _) = hub();
+        drop(rx);
+        say(&hub, "Kick", "1", "troll", "bad");
+        let r = hub.moderate("Kick/1", "ban").await.unwrap();
+        assert_eq!(r["error"], "disconnected");
+        assert_eq!(hub.lock().items[0]["removed"], "banned");
+        assert!(hub.moderate("Kick/1", "explode").await.is_err());
+    }
+}

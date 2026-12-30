@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kosmik Stagehand</title>
+  <script src="/kosmik-ui.js"></script>
+  <link rel="stylesheet" href="/kosmik-ui.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Static text is English until app.js applies the chosen language (data-i18n = text, data-i18n-attr = attr:key;...). -->
+  <header class="bar">
+    <h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>Kosmik<span>Stagehand</span></h1>
+    <nav class="tabs" aria-label="Sections" data-i18n-attr="aria-label:html.sections">
+      <a href="#status" data-tab="status" data-i18n="tab.status">Status</a>
+      <a href="#programs" data-tab="programs" data-i18n="tab.programs">Programs</a>
+      <a href="#check" data-tab="check" data-i18n="tab.check">Pre-flight</a>
+      <a href="#settings" data-tab="settings" data-i18n="tab.settings">Settings</a>
+    </nav>
+    <span id="obs" class="pill" role="status"><span class="pill-text">…</span></span>
+    <details class="k-menu" id="appearance">
+      <summary aria-label="Look and language" title="Look and language" data-i18n-attr="aria-label:html.appearance;title:html.appearance">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 0 0 14z" fill="currentColor"/></svg>
+      </summary>
+      <div class="k-menu-panel">
+        <div class="k-menu-group"><span data-i18n="look.title">Look</span><div id="looks"></div></div>
+        <div class="k-menu-group">
+          <span data-i18n="lang.group">Language</span>
+          <div id="lang-switch" class="seg" role="group" aria-label="Language" data-i18n-attr="aria-label:lang.group">
+            <button type="button" data-lang="es" lang="es">Español</button>
+            <button type="button" data-lang="en" lang="en">English</button>
+          </div>
+        </div>
+      </div>
+    </details>
+  </header>
+
+  <!-- ============================================================ Status tab -->
+  <main id="tab-status" class="layout" data-panel="status">
+    <section class="card" id="starter"></section>
+    <section class="card" id="health" aria-labelledby="health-title">
+      <div class="row-between">
+        <h2 id="health-title" data-i18n="health.title">Stream health</h2>
+        <div class="actions">
+          <span id="health-connection" class="msg" role="status"></span>
+          <button id="health-refresh" type="button" class="small" data-i18n="health.refresh">Refresh</button>
+        </div>
+      </div>
+      <p id="health-login" class="actions" hidden><button type="button" class="small" id="health-settings" data-i18n="health.toSettings">OBS connection settings</button></p>
+      <div id="health-data"></div>
+    </section>
+    <section class="card"><div class="row-between"><h2 data-i18n="status.title">Your programs</h2><span id="board-count" class="hint board-count"></span></div><div id="board"><p class="empty" data-i18n="status.empty">Nothing to show yet.</p></div></section>
+    <div id="board-live" class="sr-only" aria-live="polite"></div>
+  </main>
+
+  <!-- ============================================================ Programs tab -->
+  <main id="tab-programs" class="layout" data-panel="programs" hidden>
+    <section class="card"><h2 data-i18n="profiles.title">Profiles</h2><div id="profiles"></div></section>
+    <section class="card">
+      <div class="row-between">
+        <h2 data-i18n="programs.title">Programs to start</h2>
+        <button type="button" id="add-program" class="primary" data-i18n="add.title">Add program</button>
+      </div>
+      <div id="programs"></div>
+    </section>
+  </main>
+  <dialog id="program-dialog" class="card" aria-labelledby="edit-title">
+    <div class="row-between dialog-heading">
+      <h2 id="edit-title"></h2>
+      <button type="button" id="close-program-dialog" data-i18n="common.cancel">Cancel</button>
+    </div>
+    <div id="add"></div>
+    <div id="edit"></div>
+  </dialog>
+
+  <!-- ============================================================ Pre-flight tab -->
+  <main id="tab-check" class="layout" data-panel="check" hidden>
+    <div class="col main"><section class="card"><h2 data-i18n="check.title">Pre-flight check</h2><div id="checks"></div></section></div>
+  </main>
+
+  <!-- ============================================================ Settings tab -->
+  <main id="tab-settings" class="layout" data-panel="settings" hidden>
+    <div class="col main">
+      <section class="card"><h2 data-i18n="settings.title">Settings</h2><div id="settings"></div></section>
+      <section class="card"><h2 data-i18n="hooks.title">Stream Deck</h2><div id="hooks"></div></section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

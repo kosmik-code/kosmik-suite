@@ -107,6 +107,12 @@ fn main() {
         }
         return;
     }
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    // Before the check below: build machines run as administrator, with nobody to read its message.
+    if has("--headless") {
+        std::panic::set_hook(Box::new(|p| log::line(format!("[crash] {p}"))));
+        return headless();
+    }
     match kosmik_stagehand::procs::restart_unelevated() {
         Ok(true) => return,
         Ok(false) => {}
@@ -120,10 +126,6 @@ fn main() {
         }
     }
     std::panic::set_hook(Box::new(|p| log::line(format!("[crash] {p}"))));
-    let has = |flag: &str| args.iter().any(|a| a == flag);
-    if has("--headless") {
-        return headless();
-    }
     let quiet = has("--autostart");
     let opts = Options::from_env();
     let live = opts.old.live;

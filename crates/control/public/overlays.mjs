@@ -10,6 +10,8 @@ const groups = [['chat', ['chat', 'featured', 'poll', 'emotes']], ['support', ['
 const kinds = groups.flatMap(g => g[1]);
 const songs = { card:[540, 152], compact:[440, 104], cover:[320, 440] };
 const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900], alert:[800, 240], emotes:[900, 700] };
+// The ones with words of their own. The rest only show names, numbers or what you typed.
+const spoken = ['chat', 'featured', 'poll', 'alert', 'goal', 'latest', 'topic', 'timer', 'uptime', 'screen', 'credits'];
 const cameras = { wide:[640, 376], classic:[560, 431], square:[440, 444], tall:[370, 640], round:[440, 444] };
 // Layouts that need another size than the usual one.
 const special = {
@@ -118,6 +120,12 @@ export function mountOverlays(state) {
   const size = kind => { const s = (at('own.' + kind + '.scale') || 100) / 100; return (special[kind]?.(all()) || sizes[kind]).map(n => Math.round(n * s)); };
   const obs = mountObs({ groups, size });
 
+  // Each overlay speaks its own language. The link is for changing them all in one go.
+  function languageOf() {
+    const all = button(t('ov.lang.all'), () => save({ overlays:{ own:Object.fromEntries(spoken.map(k => [k, { lang:at('own.' + kind + '.lang') }])) } }), 'link');
+    painters.push(() => { all.hidden = spoken.every(k => at('own.' + k + '.lang') === at('own.' + kind + '.lang')); });
+    return [choice(t('ov.lang'), 'own.' + kind + '.lang', [['both', t('ov.lang.both')], ['es', 'Español'], ['en', 'English']]), all];
+  }
   const layouts = (path, ...names) => choice(t('song.layout'), path, names.map(n => [n, t('layout.' + n)]));
   // Where else to find the channel: a kind, the text and a way to take it out again.
   function linkRows() {
@@ -322,7 +330,7 @@ export function mountOverlays(state) {
       painters.push(() => b.setAttribute('aria-pressed', String(all().look === id)));
       swatches.append(b);
     }
-    globals.append(swatches, choice(t('ov.lang'), 'lang', [['both', t('ov.lang.both')], ['es', 'Español'], ['en', 'English']]));
+    globals.append(swatches);
 
     const rail = element('nav', '', 'rail');
     rail.setAttribute('aria-label', t('tab.overlays'));
@@ -346,6 +354,7 @@ export function mountOverlays(state) {
 
     const inspect = element('div', '', 'inspect card');
     const mine = own();
+    if (spoken.includes(kind)) mine.unshift(...languageOf());
     if (mine.length) { const s = element('section'); s.append(...mine); inspect.append(s); }
     inspect.append(position(), style());
     const studio = element('div', '', 'studio');

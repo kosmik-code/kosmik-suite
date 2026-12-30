@@ -135,7 +135,10 @@ h3 { font-size: 12.5px; }
 ::selection { background: var(--select); color: var(--on-select); }
 
 /* ---------- header bar ---------- */
+/* Always at hand, however far the page is scrolled. */
+html { scroll-padding-top: 64px; }
 .bar {
+  position: sticky; top: 0; z-index: 20;
   display: flex; align-items: center; gap: 16px; padding: 10px 16px;
   background: var(--surface); border-bottom: 1px solid var(--line);
 }

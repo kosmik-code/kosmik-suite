@@ -91,6 +91,9 @@ pub fn clean(v: &Value) -> Value {
         let sides: &[&str] = if ["screen", "credits"].contains(&kind) { &["center", "left", "right"] } else { &["left", "center", "right"] };
         s["align"] = choice(align, sides);
         s["scale"] = number(&o["scale"], 50, 200, 100);
+        // Up to 0.2.0 one language was for all of them.
+        let lang = if o["lang"].is_null() { &v["overlays"]["lang"] } else { &o["lang"] };
+        s["lang"] = choice(lang, &["both", "es", "en"]);
         own.insert(kind.into(), s);
     }
     let counters: Vec<Value> = o["counters"].as_array().into_iter().flatten().filter(|c| c["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 80)).take(6)
@@ -136,7 +139,6 @@ pub fn clean(v: &Value) -> Value {
         "latest": latest,
         "overlays": {
             "look": choice(&o["look"], &["studio", "daylight", "pixel", "print", "trackside", "bubble", "blueprint", "marquee", "ticket"]),
-            "lang": choice(&o["lang"], &["both", "es", "en"]),
             "featured": {
                 "seconds": number(&o["featured"]["seconds"], 0, 120, 12), "layout": choice(&o["featured"]["layout"], &["card", "bar"])
             },
@@ -255,6 +257,10 @@ mod tests {
         s.patch(&json!({"overlays":{"own":{"song":{"opacity":null}}}})).unwrap();
         assert!(s.data["overlays"]["own"]["song"]["opacity"].is_null());
         assert_eq!(clean(&json!({"overlays":{"featured":{"align":"right"}}}))["overlays"]["own"]["featured"]["align"], "right");
+        let old = clean(&json!({"overlays":{"lang":"es","own":{"poll":{"scale":120}}}}));
+        assert!(old["overlays"]["lang"].is_null() && old["overlays"]["own"]["poll"]["lang"] == "es" && old["overlays"]["own"]["alert"]["lang"] == "es");
+        s.patch(&json!({"overlays":{"own":{"poll":{"lang":"en"}}}})).unwrap();
+        assert_eq!((&s.data["overlays"]["own"]["poll"]["lang"], &s.data["overlays"]["own"]["alert"]["lang"]), (&json!("en"), &json!("both")));
         s.patch(&json!({"presets":{"a":null}})).unwrap();
         assert!(s.data["presets"].get("a").is_none() && s.data["presets"].get("b").is_some());
         std::fs::write(dir.join("control.json"), "{oops").unwrap();

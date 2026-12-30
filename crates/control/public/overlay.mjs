@@ -17,7 +17,7 @@ document.documentElement.dataset.kind = kind;
 const maps = {};
 let online = false;
 
-const lang = () => state.settings.overlays.lang;
+const lang = () => state.settings.overlays.own[kind].lang;
 function both(es, en, sep = ' / ') { return lang() === 'es' ? es : lang() === 'en' ? en : es + sep + en; }
 const say = key => { const words = l => { setLanguage(l); return t(key); }; return both(words('es'), words('en')); };
 
@@ -564,6 +564,18 @@ const fonts = {
 const names = ['panel', 'text', 'muted', 'accent', 'track', 'fill', 'twitch', 'kick', 'youtube'];
 const looks = ['studio', 'daylight', 'pixel', 'print', 'trackside', 'bubble', 'blueprint', 'marquee', 'ticket'];
 let lastStyle;
+// Fonts put their letters at different heights inside the same line. Measured here, so the style can level them:
+// how far the middle of a capital is below the middle of its line, and how tall a capital is, both per em.
+const ruler = document.createElement('canvas').getContext('2d');
+function level(root) {
+  const now = getComputedStyle(root);
+  for (const [id, font, weight] of [['l', '--label', 600], ['f', '--font', 500]]) {
+    ruler.font = weight + ' 200px ' + now.getPropertyValue(font);
+    const m = ruler.measureText('H'), cap = m.actualBoundingBoxAscent / 200;
+    root.style.setProperty('--cap-' + id, cap.toFixed(3));
+    root.style.setProperty('--low-' + id, ((m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 400 - cap / 2).toFixed(3));
+  }
+}
 // The look, then what was chosen for every overlay, then what was chosen for this one.
 function style() {
   const o = settings(), mine = o.own[kind] || {}, root = document.documentElement;
@@ -584,6 +596,7 @@ function style() {
   root.style.setProperty('--on', css([back[0], back[1], back[2], 1]));
   if (chosen.radius != null) root.style.setProperty('--radius', chosen.radius + 'px');
   if (fonts[chosen.font]) { root.style.setProperty('--font', fonts[chosen.font][0]); root.style.setProperty('--label', fonts[chosen.font].at(-1)); }
+  level(root);
   root.dataset.frame = chosen.frame || '';
   root.dataset.motion = chosen.motion || '';
   root.dataset.side = mine.align || 'left';
@@ -596,7 +609,7 @@ function apply(what) {
   const o = state.settings.overlays;
   style();
   if (kind === 'chat') {
-    const look = JSON.stringify([o.chat, o.lang, state.settings.chat.ignore, state.live.chatHidden]);
+    const look = JSON.stringify([o.chat, lang(), state.settings.chat.ignore, state.live.chatHidden]);
     if (what === 'hello' || look !== chatLook) { chatLook = look; redrawChat(); }
   } else draw();
 }

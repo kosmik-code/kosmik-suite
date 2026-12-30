@@ -285,7 +285,8 @@ details.guide[open] > summary { margin-bottom: 4px; }
   .checklist, .templates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .panel, .preview { overflow: visible; }
-  body { display: block; overflow: auto; }
+  html, body { height: auto; min-height: 100%; }
+  body { display: block; overflow: visible; }
   .bar { flex-wrap: wrap; }
 }
 @media (max-width: 640px) {

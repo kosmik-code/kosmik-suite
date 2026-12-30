@@ -19,6 +19,12 @@ In Spanish and English, with three looks (Studio, Daylight, Pixel).
 - OBS 28 or newer, with **Tools → WebSocket Server Settings → Enable WebSocket server** ticked.
 - Streamer.bot for the Stream section, and the Discord desktop app for Voice.
 
+## Install
+
+Download **`Kosmik-Suite_…_x64-setup.exe`** from the [latest release](https://github.com/kosmik-code/kosmik-suite/releases/latest) and run it. No admin rights needed. Windows may say *"Windows protected your PC"*, because the installer isn't signed yet: press **More info → Run anyway**.
+
+After that it finds new versions by itself and offers them in **Settings**.
+
 ## Coming from the separate programs
 
 1. Install Kosmik Suite and open it. Don't do it while you're live: it won't move anything while OBS is streaming or recording.

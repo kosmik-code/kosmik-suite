@@ -48,7 +48,7 @@ node crates/voice/scripts/check-themes.mjs   # optional, needs Microsoft Edge
 1. Raise `version` in `Cargo.toml`, commit, then `git tag v1.2.3 && git push origin v1.2.3`.
 2. The workflow tests, builds and signs the installer, and publishes the release.
 
-It needs the repository secret `TAURI_SIGNING_PRIVATE_KEY`. Installed apps look for updates in this repository's releases, which only works once the repository is public.
+It needs the repository secret `TAURI_SIGNING_PRIVATE_KEY`. Installed apps look for updates in this repository's releases.
 
 A local installer without the signing key:
 

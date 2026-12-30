@@ -3,7 +3,7 @@ resolver = "3"
 members = ["app", "crates/core", "crates/voice", "crates/layouts", "crates/stagehand", "crates/control"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Kosmik"]
 license = "MIT"
 repository = "https://github.com/kosmik-code/kosmik-suite"

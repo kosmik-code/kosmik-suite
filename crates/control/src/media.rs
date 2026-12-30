@@ -31,8 +31,10 @@ fn mime(b: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// Spotify's own app (from its site or the Store), or Spotifast, a lighter player for the same account.
 fn is_spotify(app: &str) -> bool {
-    app.to_lowercase().contains("spotify")
+    let app = app.to_lowercase();
+    app.contains("spotify") || app.contains("spotifast")
 }
 fn app_of(s: &Session) -> String {
     s.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default()
@@ -167,6 +169,14 @@ mod tests {
         assert!(differs(&a, &json!({"title":"y","playing":true,"position":0,"at":5000,"duration":9})));
         assert!(differs(&Value::Null, &a));
         assert!(!differs(&Value::Null, &Value::Null));
+    }
+
+    #[test]
+    fn spotify_and_spotifast_count_as_spotify() {
+        for app in ["Spotify.exe", "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "spotifast.exe"] {
+            assert!(is_spotify(app), "{app}");
+        }
+        assert!(!is_spotify("Helium.L5L2GANXKXXQVKP2JP62VJ3FBU"));
     }
 
     #[test]

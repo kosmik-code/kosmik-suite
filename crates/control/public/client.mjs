@@ -1,10 +1,10 @@
 // One socket to the local Kosmik Control server. Every page shares the same state through it.
-export function connect({ change = () => {}, item = () => {}, remove = () => {}, link = () => {}, reload = () => location.reload() } = {}) {
+export function connect({ change = () => {}, item = () => {}, remove = () => {}, link = () => {}, reload = () => location.reload(), query = '' } = {}) {
   const state = { ready:false };
   let build, retry = 500;
 
   function open() {
-    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+    const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws' + query);
     ws.onmessage = event => {
       const m = JSON.parse(event.data);
       if (m.t === 'hello') {

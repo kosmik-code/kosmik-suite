@@ -84,6 +84,20 @@ const EN = {
   'style.font':'Font', 'style.frame':'Frame', 'style.motion':'Animation', 'style.auto':'Auto', 'style.reset':'Reset these',
   'style.inherit':'Same as above', 'style.hint':'Text and accents are adjusted when a color would be hard to read.', 'frame.none':'None', 'frame.outline':'Outline', 'frame.shadow':'Shadow',
   'frame.hard':'Hard shadow', 'motion.off':'None', 'motion.fade':'Fade', 'motion.slide':'Slide', 'motion.pop':'Pop',
+  'cat.support':'Support', 'ov.alert':'Alerts', 'ov.alert.about':'Follows, subs, raids and tips from the three platforms, one at a time in the same style. If Streamer.bot or another program already shows alerts, use only one of them.',
+  'ov.goal':'Goals', 'ov.goal.about':'Followers, subs or anything else, with a bar that fills by itself. Set where it starts.', 'ov.latest':'Latest names', 'ov.latest.about':'Who followed, subscribed or supported last, from any platform.',
+  'ov.viewers':'Viewers', 'ov.viewers.about':'How many people are watching, added up and per platform.', 'ov.links':'Links', 'ov.links.about':'Your Discord, networks or a message, taking turns or all at once.',
+  'ov.camera':'Camera frame', 'ov.camera.about':'A frame in the same style with an empty middle. Put it above your camera in OBS.', 'ov.emotes':'Emote rain', 'ov.emotes.about':'The emotes people write float up the screen, 7TV, BTTV and FFZ included.', 'ov.sheet':'Side panel',
+  'layout.card':'Card', 'layout.bar':'Lower third', 'layout.wide':'Wide', 'layout.row':'Side by side', 'layout.column':'List', 'layout.versus':'Scoreboard', 'layout.split':'Text left, time right', 'layout.roll':'Rolling', 'layout.pages':'Pages', 'layout.list':'All together', 'layout.turns':'One at a time',
+  'counter.versus.hint':'The scoreboard needs exactly two visible counters.', 'kind.follow':'Follows', 'kind.sub':'Subs, gifts and members', 'kind.support':'Bits, Kicks, Super Chats and tips', 'kind.raid':'Raids', 'kind.reward':'Channel points',
+  'alert.test':'Try one on stream', 'alert.test.hint':'Shows up wherever this overlay is in OBS. It isn\'t counted anywhere.', 'alert.text':'Show what they wrote', 'alert.sound':'Sound', 'alert.volume':'Volume', 'alert.listen':'Listen', 'alert.sound.hint':'It plays from OBS, and only when the overlay is in the scene on stream.',
+  'sound.none':'No sound', 'sound.chime':'Chime', 'sound.pop':'Pop', 'sound.arcade':'Arcade', 'goal.follow':'Followers', 'goal.sub':'Subs', 'goal.custom':'Another one', 'goal.name':'Name', 'goal.value':'Now', 'goal.target':'Goal',
+  'goal.fresh':'Start from zero every stream', 'goal.fresh.hint':'Renewed subs count too then', 'latest.hint':'A platform with nobody yet stays out. The names are kept between streams.', 'viewers.each':'Each platform too',
+  'links.add':'Add a link', 'links.kind':'Kind', 'links.what':'What it says', 'links.gone':'Remove', 'links.text':'Text only', 'links.seconds':'Seconds for each one', 'links.rest':'Pause between rounds (s)', 'links.rest.hint':'0 never leaves the screen',
+  'camera.shape':'Shape', 'camera.wide':'Wide 16:9', 'camera.classic':'Classic 4:3', 'camera.square':'Square', 'camera.tall':'Tall 9:16', 'camera.round':'Round', 'camera.name':'Name', 'camera.hint':'For the round one, give your camera a circle mask in OBS.',
+  'emotes.when':'They appear', 'emotes.all':'With every message', 'emotes.combo':'When three people send the same one', 'emotes.size':'Size', 'emotes.limit':'At once, at most',
+  'act.alert':'Show alert again', 'done.alert':'It goes next', 'tool.alerts.off':'Pause alerts', 'tool.alerts.on':'Resume alerts', 'ban.alert':'Alert: {name}', 'ban.alerts.paused':'Alerts are paused', 'ban.alerts.more':'{n} waiting', 'ban.skip':'Skip', 'ban.resume':'Resume', 'ban.empty':'Drop the rest',
+  'ev.others':'and {n} more followed', 'ev.others.1':'and 1 more followed',
   'ov.pick':'Overlay'
 };
 const ES = {
@@ -172,6 +186,20 @@ const ES = {
   'style.font':'Letra', 'style.frame':'Marco', 'style.motion':'Animación', 'style.auto':'Auto', 'style.reset':'Restablecer',
   'style.inherit':'Igual que arriba', 'style.hint':'El texto y el acento se ajustan si un color se leería mal.', 'frame.none':'Sin marco', 'frame.outline':'Línea', 'frame.shadow':'Sombra',
   'frame.hard':'Sombra dura', 'motion.off':'Ninguna', 'motion.fade':'Aparecer', 'motion.slide':'Deslizar', 'motion.pop':'Rebote',
+  'cat.support':'Apoyo', 'ov.alert':'Alertas', 'ov.alert.about':'Follows, subs, raids y donaciones de las tres plataformas, de a una y con el mismo estilo. Si Streamer.bot u otro programa ya muestra alertas, usá uno solo.',
+  'ov.goal':'Metas', 'ov.goal.about':'Seguidores, subs o lo que quieras, con una barra que se llena sola. Poné desde cuánto arranca.', 'ov.latest':'Últimos nombres', 'ov.latest.about':'Quién siguió, se suscribió o apoyó último, en cualquier plataforma.',
+  'ov.viewers':'Espectadores', 'ov.viewers.about':'Cuánta gente está mirando, sumada y por plataforma.', 'ov.links':'Enlaces', 'ov.links.about':'Tu Discord, tus redes o un mensaje, por turnos o todos juntos.',
+  'ov.camera':'Marco de cámara', 'ov.camera.about':'Un marco del mismo estilo con el centro vacío. Va por encima de tu cámara en OBS.', 'ov.emotes':'Lluvia de emotes', 'ov.emotes.about':'Los emotes que escribe la gente suben por la pantalla, también los de 7TV, BTTV y FFZ.', 'ov.sheet':'Panel lateral',
+  'layout.card':'Tarjeta', 'layout.bar':'Franja inferior', 'layout.wide':'Ancha', 'layout.row':'Uno al lado del otro', 'layout.column':'Lista', 'layout.versus':'Marcador', 'layout.split':'Texto a la izquierda, tiempo a la derecha', 'layout.roll':'Rodando', 'layout.pages':'Por páginas', 'layout.list':'Todos juntos', 'layout.turns':'De a uno',
+  'counter.versus.hint':'El marcador necesita exactamente dos contadores visibles.', 'kind.follow':'Follows', 'kind.sub':'Subs, regalos y miembros', 'kind.support':'Bits, Kicks, Super Chats y donaciones', 'kind.raid':'Raids', 'kind.reward':'Puntos del canal',
+  'alert.test':'Probá una en el stream', 'alert.test.hint':'Aparece donde esté este overlay en OBS. No suma en ningún lado.', 'alert.text':'Mostrar lo que escribieron', 'alert.sound':'Sonido', 'alert.volume':'Volumen', 'alert.listen':'Escuchar', 'alert.sound.hint':'Suena desde OBS, y solo si el overlay está en la escena al aire.',
+  'sound.none':'Sin sonido', 'sound.chime':'Campanita', 'sound.pop':'Pop', 'sound.arcade':'Arcade', 'goal.follow':'Seguidores', 'goal.sub':'Subs', 'goal.custom':'Otra', 'goal.name':'Nombre', 'goal.value':'Ahora', 'goal.target':'Meta',
+  'goal.fresh':'Arrancar de cero en cada stream', 'goal.fresh.hint':'Así también cuentan las subs renovadas', 'latest.hint':'Lo que todavía no tiene a nadie no aparece. Los nombres quedan de un stream al otro.', 'viewers.each':'También cada plataforma',
+  'links.add':'Agregar enlace', 'links.kind':'Tipo', 'links.what':'Qué dice', 'links.gone':'Quitar', 'links.text':'Solo texto', 'links.seconds':'Segundos para cada uno', 'links.rest':'Pausa entre vueltas (s)', 'links.rest.hint':'0: queda siempre en pantalla',
+  'camera.shape':'Forma', 'camera.wide':'Ancha 16:9', 'camera.classic':'Clásica 4:3', 'camera.square':'Cuadrada', 'camera.tall':'Vertical 9:16', 'camera.round':'Redonda', 'camera.name':'Nombre', 'camera.hint':'Para la redonda, ponele a tu cámara una máscara circular en OBS.',
+  'emotes.when':'Aparecen', 'emotes.all':'Con cada mensaje', 'emotes.combo':'Cuando tres personas mandan el mismo', 'emotes.size':'Tamaño', 'emotes.limit':'A la vez, como mucho',
+  'act.alert':'Repetir la alerta', 'done.alert':'Es la próxima', 'tool.alerts.off':'Pausar alertas', 'tool.alerts.on':'Reanudar alertas', 'ban.alert':'Alerta: {name}', 'ban.alerts.paused':'Las alertas están en pausa', 'ban.alerts.more':'{n} en espera', 'ban.skip':'Saltar', 'ban.resume':'Reanudar', 'ban.empty':'Descartar las demás',
+  'ev.others':'y {n} más te siguen', 'ev.others.1':'y 1 más te sigue',
   'ov.pick':'Overlay'
 };
 export const dictionaries = { en:EN, es:ES };

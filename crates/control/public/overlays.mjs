@@ -2,14 +2,34 @@ import { post, save } from './client.mjs';
 import { t, why } from './i18n.mjs';
 import { mountObs } from './obs.mjs';
 import { platforms } from './publish.mjs';
+import { play, sounds } from './sound.mjs';
 import { button, byId, copy, element, toast } from './ui.mjs';
 
-const groups = [['chat', ['chat', 'featured', 'poll']], ['music', ['song']], ['stream', ['topic', 'counter', 'timer', 'title', 'uptime']], ['screens', ['screen', 'credits']]];
+const groups = [['chat', ['chat', 'featured', 'poll', 'emotes']], ['support', ['alert', 'goal', 'latest']], ['music', ['song']],
+  ['stream', ['topic', 'counter', 'timer', 'title', 'uptime', 'viewers', 'links']], ['screens', ['screen', 'credits', 'camera']]];
 const kinds = groups.flatMap(g => g[1]);
 const songs = { card:[540, 152], compact:[440, 104], cover:[320, 440] };
-const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900] };
+const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900], alert:[800, 240], emotes:[900, 700] };
+const cameras = { wide:[640, 376], classic:[560, 431], square:[440, 444], tall:[370, 640], round:[440, 444] };
+// Layouts that need another size than the usual one.
+const special = {
+  song:o => songs[o.song.layout],
+  chat:o => o.chat.style === 'rows' && [420, 900],
+  featured:o => o.featured.layout === 'bar' && [1280, 190],
+  poll:o => o.poll.layout === 'wide' && [1000, 310],
+  counter:o => { const n = o.counters.filter(c => c.show).length || 2; return o.counter.layout === 'column' ? [340, 50 + 72 * n] : o.counter.layout === 'versus' && n === 2 && [480, 190]; },
+  screen:o => o.screen.layout === 'split' && [1280, 420],
+  credits:o => o.credits.layout === 'pages' && [720, 660],
+  goal:o => [540, 60 + 68 * Math.max(1, ['follow', 'sub', 'custom'].filter(g => o.goal[g].show).length)],
+  latest:o => o.latest.layout === 'turns' ? [440, 110] : [80 + 320 * Math.max(1, ['follow', 'sub', 'support', 'raid'].filter(l => o.latest[l]).length), 110],
+  viewers:o => [o.viewers.each ? 560 : 260, 90],
+  links:o => [560, o.links.layout === 'turns' ? 100 : 56 + 46 * (o.links.list.filter(l => l.text).length || 3)],
+  camera:o => cameras[o.camera.shape]
+};
 const looks = [['studio', 'Studio', '#131319', '#ecebf2', '#f3b562', 'Bahnschrift'], ['daylight', 'Daylight', '#fafafc', '#1c1a24', '#95540a', 'Bahnschrift'], ['pixel', 'Pixel', '#24223f', '#f3e9d2', '#ffcf8b', 'Consolas'],
-  ['print', 'Print', '#eef0eb', '#15181b', '#b8281c', 'Georgia'], ['trackside', 'Trackside', '#101e22', '#f2f7f5', '#d5ee50', 'Bahnschrift']];
+  ['print', 'Print', '#eef0eb', '#15181b', '#b8281c', 'Georgia'], ['trackside', 'Trackside', '#101e22', '#f2f7f5', '#d5ee50', 'Bahnschrift'],
+  ['bubble', 'Bubble', '#fff0d9', '#301832', '#9a2346', '"Trebuchet MS"'], ['blueprint', 'Blueprint', '#092849', '#ecf8ff', '#75e6ff', 'Consolas'],
+  ['marquee', 'Marquee', '#302012', '#fff4d7', '#ffc65d', 'Constantia'], ['ticket', 'Ticket', '#dff4e8', '#102f2d', '#005f57', 'Bahnschrift']];
 
 // Settings live in the program, so an OBS source keeps its address and changes the moment something is edited.
 export function mountOverlays(state) {
@@ -95,18 +115,84 @@ export function mountOverlays(state) {
     return box;
   }
 
-  const size = kind => { const s = (at('own.' + kind + '.scale') || 100) / 100; return (kind === 'song' ? songs[all().song.layout] : sizes[kind]).map(n => Math.round(n * s)); };
+  const size = kind => { const s = (at('own.' + kind + '.scale') || 100) / 100; return (special[kind]?.(all()) || sizes[kind]).map(n => Math.round(n * s)); };
   const obs = mountObs({ groups, size });
 
+  const layouts = (path, ...names) => choice(t('song.layout'), path, names.map(n => [n, t('layout.' + n)]));
+  // Where else to find the channel: a kind, the text and a way to take it out again.
+  function linkRows() {
+    const box = element('div', '', 'link-rows'), more = button(t('links.add'), () => put('links.list', [...at('links.list'), { kind:'Discord', text:'' }]), 'small');
+    const collect = () => [...box.children].map(r => ({ kind:r.children[0].value, text:r.children[1].value }));
+    painters.push(() => {
+      const list = at('links.list');
+      if (box.childElementCount !== list.length || !box.childElementCount) box.replaceChildren(...list.map(() => {
+        const row = element('div', '', 'row'), i = element('input');
+        const kind = select(['Discord', 'Instagram', 'TikTok', 'X', 'Bluesky', 'YouTube', 'Twitch', 'Kick', 'Web', 'Text'].map(k => [k, k === 'Text' ? t('links.text') : k]), () => put('links.list', collect()));
+        i.maxLength = 80;
+        i.oninput = () => put('links.list', collect(), 300);
+        kind.setAttribute('aria-label', t('links.kind'));
+        i.setAttribute('aria-label', t('links.what'));
+        i.placeholder = '@…';
+        const gone = button('×', () => { row.remove(); put('links.list', collect()); }, 'small');
+        gone.title = t('links.gone');
+        gone.setAttribute('aria-label', t('links.gone'));
+        row.append(kind, i, gone);
+        return row;
+      }));
+      list.forEach((l, n) => { const [kind, i] = box.children[n].children; set(kind, l.kind); set(i, l.text); });
+      more.hidden = list.length >= 8;
+    });
+    const all = element('div', '', 'link-list');
+    all.append(box, more);
+    return all;
+  }
+  function alertTests() {
+    const box = element('div', '', 'row wrap');
+    for (const [type, name] of [['follow', 'Follow'], ['sub', 'Sub'], ['gift', '5 subs'], ['raid', 'Raid'], ['superchat', 'Super Chat'], ['cheer', 'Bits']])
+      box.append(button(name, async () => { const r = await post('alert', { do:'test', type }); if (r.error) toast(why(r.error), 'bad'); }, 'small'));
+    const all = element('div', '', 'tests');
+    all.append(element('span', t('alert.test')), box, element('small', t('alert.test.hint'), 'hint'));
+    return all;
+  }
+
   function own() {
+    if (kind === 'alert') {
+      const sound = choice(t('alert.sound'), 'alert.sound', sounds.map(s => [s, t('sound.' + s)]));
+      const volume = element('input'), loud = labelled(t('alert.volume'), volume), listen = button(t('alert.listen'), () => play(at('alert.sound'), at('alert.volume')), 'small');
+      Object.assign(volume, { type:'range', min:0, max:100, step:5 });
+      volume.oninput = () => put('alert.volume', Number(volume.value), 120);
+      painters.push(() => { set(volume, at('alert.volume')); loud.hidden = listen.hidden = at('alert.sound') === 'none'; });
+      return [alertTests(), ...['follow', 'sub', 'support', 'raid', 'reward'].map(k => check(t('kind.' + k), 'alert.' + k)), number(t('ov.seconds'), 'alert.seconds', 3, 30),
+        check(t('alert.text'), 'alert.text'), sound, loud, listen, element('p', t('alert.sound.hint'), 'hint')];
+    }
+    if (kind === 'goal') return [...['follow', 'sub', 'custom'].map(g => {
+      const box = element('div', '', 'goal-set'), more = element('div', '', 'goal-more'), pair = element('div', '', 'pair');
+      pair.append(number(t('goal.value'), 'goal.' + g + '.value', 0, 9999999), number(t('goal.target'), 'goal.' + g + '.target', 1, 9999999));
+      more.append(text(t('goal.name'), 'goal.' + g + '.name', 60, t('goal.' + g)), pair);
+      box.append(check(t('goal.' + g), 'goal.' + g + '.show'), more);
+      painters.push(() => { more.hidden = !at('goal.' + g + '.show'); });
+      return box;
+    }), check(t('goal.fresh'), 'goal.fresh', t('goal.fresh.hint'))];
+    if (kind === 'latest') return [layouts('latest.layout', 'list', 'turns'), ...['follow', 'sub', 'support', 'raid'].map(k => check(t('kind.' + k), 'latest.' + k)), element('p', t('latest.hint'), 'hint')];
+    if (kind === 'viewers') return [check(t('viewers.each'), 'viewers.each')];
+    if (kind === 'links') {
+      const seconds = number(t('links.seconds'), 'links.seconds', 3, 120), rest = number(t('links.rest'), 'links.rest', 0, 900, t('links.rest.hint'));
+      painters.push(() => { seconds.hidden = rest.hidden = at('links.layout') !== 'turns'; });
+      return [linkRows(), layouts('links.layout', 'turns', 'list'), seconds, rest];
+    }
+    if (kind === 'camera') return [choice(t('camera.shape'), 'camera.shape', ['wide', 'classic', 'square', 'tall', 'round'].map(s => [s, t('camera.' + s)])), text(t('camera.name'), 'camera.name', 40), text(t('ov.line'), 'camera.line', 60), element('p', t('camera.hint'), 'hint')];
+    if (kind === 'emotes') return [choice(t('emotes.when'), 'emotes.when', ['all', 'combo'].map(w => [w, t('emotes.' + w)])), number(t('emotes.size'), 'emotes.size', 32, 200), number(t('emotes.limit'), 'emotes.limit', 3, 60)];
+    if (kind === 'poll') return [layouts('poll.layout', 'card', 'wide')];
+    if (kind === 'counter') return [layouts('counter.layout', 'row', 'column', 'versus'), element('p', t('counter.versus.hint'), 'hint')];
+    if (kind === 'credits') return [layouts('credits.layout', 'roll', 'pages')];
     if (kind === 'chat') {
       const from = select([['', t('filter.any')], ...platforms.map(p => [p, p])], v => { only = v; loadPreview(); });
       from.value = only;
-      return [labelled(t('ov.chat.one'), from), choice(t('ov.style'), 'chat.style', [['cards', t('ov.cards')], ['plain', t('ov.plain')]]),
+      return [labelled(t('ov.chat.one'), from), choice(t('ov.style'), 'chat.style', [['cards', t('ov.cards')], ['rows', t('ov.sheet')], ['plain', t('ov.plain')]]),
         number(t('ov.text'), 'chat.size', 12, 64), number(t('ov.rows'), 'chat.limit', 1, 50), number(t('ov.fade'), 'chat.fade', 0, 300, t('ov.fade.hint')),
         number(t('ov.delay'), 'chat.delay', 0, 10, t('ov.delay.hint')), check(t('ov.commands'), 'chat.commands'), check(t('ov.events'), 'chat.events')];
     }
-    if (kind === 'featured') return [number(t('ov.seconds'), 'featured.seconds', 0, 120, t('ov.seconds.hint'))];
+    if (kind === 'featured') return [layouts('featured.layout', 'card', 'bar'), number(t('ov.seconds'), 'featured.seconds', 0, 120, t('ov.seconds.hint'))];
     if (kind === 'song') {
       const now = element('p', '', 'hint');
       painters.push(() => { now.textContent = state.music ? t('song.now', { title:[state.music.title, state.music.artist].filter(Boolean).join(' · ') }) : t(all().song.any ? 'song.none.any' : 'song.none'); });
@@ -119,7 +205,7 @@ export function mountOverlays(state) {
     if (kind === 'screen') {
       const p = 'screens.' + screen + '.';
       return [segment(['starting', 'brb', 'ending'].map(s => [s, t('screen.' + s)]), () => screen, s => { screen = s; build(); }),
-        text(t('ov.es'), p + 'es', 80), text(t('ov.en'), p + 'en', 80), text(t('ov.line'), p + 'line', 140, t('ov.line.hint')), check(t('ov.info'), p + 'info')];
+        text(t('ov.es'), p + 'es', 80), text(t('ov.en'), p + 'en', 80), text(t('ov.line'), p + 'line', 140, t('ov.line.hint')), check(t('ov.info'), p + 'info'), layouts('screen.layout', 'card', 'split')];
     }
     return [];
   }
@@ -161,7 +247,7 @@ export function mountOverlays(state) {
     const reset = button(t('style.reset'), () => save({ overlays:scope === 'all' ? { style:null } : { own:{ [kind]:Object.fromEntries(['accent', 'panel', 'opacity', 'radius', 'font', 'frame', 'motion'].map(k => [k, null])) } } }), 'link');
     box.append(element('h3', t('style.title')), segment([['all', t('style.all')], ['one', t('style.one')]], () => scope, s => { scope = s; }),
       color('accent', 4), color('panel', 2), range('opacity', 0, 100, 5, 90), range('radius', 0, 32, 2, 10),
-      pick('font', [['segoe', 'Segoe UI'], ['bahnschrift', 'Bahnschrift'], ['consolas', 'Consolas'], ['georgia', 'Georgia']]),
+      pick('font', [['segoe', 'Segoe UI'], ['bahnschrift', 'Bahnschrift'], ['consolas', 'Consolas'], ['georgia', 'Georgia'], ['trebuchet', 'Trebuchet'], ['cambria', 'Cambria'], ['impact', 'Impact']]),
       pick('frame', ['none', 'outline', 'shadow', 'hard'].map(f => [f, t('frame.' + f)])), pick('motion', ['off', 'fade', 'slide', 'pop'].map(m => [m, t('motion.' + m)])),
       element('p', t('style.hint'), 'hint'), reset);
     return box;

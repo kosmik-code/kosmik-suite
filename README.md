@@ -4,7 +4,7 @@
 
 | Section | What it does |
 | --- | --- |
-| **Stream** | One chat for Twitch, Kick and YouTube, title and category for all of them at once, activity, polls, timers, and the overlays and docks for OBS. Works through Streamer.bot. |
+| **Stream** | One chat for Twitch, Kick and YouTube, title and category for all of them at once, activity, polls, timers, and the overlays and docks for OBS: chat, alerts, goals, now playing, break screens and more, in nine styles. Works through Streamer.bot. |
 | **Layouts** | Moves your OBS sources to the layout you saved for the game you open. |
 | **Voice** | Shows who is in your Discord call and who is talking, as an OBS overlay. |
 | **Programs** | Opens your stream programs when OBS opens, checks everything before you go live, and watches the stream while it runs. |

@@ -18,6 +18,9 @@ const HISTORY: usize = 400;
 const LATE_VOTES: i64 = 10_000;
 const RESULTS: i64 = 15_000;
 const SAMPLES: i64 = 5 * 60_000;
+/// Air between two alerts, and how many wait at most.
+const ALERT_GAP: i64 = 700;
+const ALERTS: usize = 40;
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -47,6 +50,11 @@ struct Inner {
     thanks: Vec<Value>,
     /// When the last stream ended.
     stopped: i64,
+    /// The last gift of several subs: some platforms also report each of them on its own.
+    gift: (String, i64),
+    /// Alerts waiting for their turn, and when the next one may start.
+    alerts: VecDeque<Value>,
+    alert_at: i64,
 }
 
 fn blank_live() -> Value {
@@ -54,7 +62,8 @@ fn blank_live() -> Value {
         .map(|p| (p.to_string(), json!({ "connected": null, "live": null, "viewers": null, "viewersAt": 0 }))).collect();
     json!({
         "platforms": platforms, "info": {}, "broadcast": "", "featured": null, "timers": {}, "poll": null,
-        "chatHidden": false, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null
+        "chatHidden": false, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
+        "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0
     })
 }
 
@@ -64,7 +73,7 @@ impl Hub {
     pub fn new(store: Store, credential: String, fixed_bot: Option<String>) -> (Arc<Hub>, mpsc::UnboundedReceiver<Cmd>) {
         let (bot, rx) = mpsc::unbounded_channel();
         let inner = Inner {
-            store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0,
+            store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0, gift: (String::new(), 0), alerts: VecDeque::new(), alert_at: 0,
             bot: json!({ "state": "connecting", "version": null, "action": "unknown", "actionVersion": 0, "latest": bot::ACTION_VERSION }),
             layouts: json!({ "online": false, "profiles": [], "active": null, "wanted": null, "locked": false, "since": 0 }),
         };
@@ -350,6 +359,9 @@ impl Hub {
                 // Back after a crash or a short cut: still the same stream for the credits.
                 if on && s.live["startedAt"].is_null() && now() - s.stopped > 15 * 60_000 {
                     s.thanks.clear();
+                    if s.store.data["overlays"]["goal"]["fresh"] == true {
+                        self.keep(&mut s, &json!({ "overlays": { "goal": { "follow": { "value": 0 }, "sub": { "value": 0 }, "custom": { "value": 0 } } } }));
+                    }
                 }
                 if !on {
                     s.stopped = now();
@@ -409,12 +421,34 @@ impl Hub {
                 self.emit_live(s);
             }
         }
+        let mut part_of_gift = false;
+        if item["kind"] == "event" && item["type"] == "gift" {
+            let giver = format!("{source}/{}", item["author"].as_str().unwrap_or(""));
+            let t = now();
+            if item["count"].as_i64().unwrap_or(1) > 1 {
+                s.gift = (giver, t);
+            } else {
+                part_of_gift = s.gift.0 == giver && t - s.gift.1 < 20_000;
+            }
+        }
+        // Anonymous gifts still fill the goal; nobody is named.
+        if item["kind"] == "event" && item["test"] != true && item["anonymous"] == true && !part_of_gift {
+            self.count_event(s, &item);
+        }
         if item["kind"] == "event" && item["test"] != true && item["anonymous"] != true && item["author"] != "" && item["type"] != "reward" {
             let group = match item["type"].as_str() { Some("raid") => "raid", Some("follow" | "subscriber") => "follow", _ => "support" };
             let entry = json!({ "group": group, "source": source, "author": item["author"], "userId": item["userId"], "login": item["login"] });
-            if s.thanks.len() < 1000 && !s.thanks.iter().any(|t| t["group"] == group && t["source"] == entry["source"] && t["author"] == entry["author"]) {
+            let known = s.thanks.iter().any(|t| t["group"] == group && t["source"] == entry["source"] && t["author"] == entry["author"]);
+            if s.thanks.len() < 1000 && !known {
                 s.thanks.push(entry);
             }
+            // Somebody who unfollows and follows again counts once.
+            if !(part_of_gift || group == "follow" && known) {
+                self.count_event(s, &item);
+            }
+        }
+        if item["kind"] == "event" && !part_of_gift {
+            self.queue_alert(s, &item);
         }
         s.items.push_back(item.clone());
         if s.items.len() > HISTORY {
@@ -443,6 +477,17 @@ impl Hub {
         }
     }
     fn purge(&self, s: &mut Inner, source: &str, id: &str, login: &str) {
+        let theirs = |i: &Value| i["source"] == source && ((!id.is_empty() && i["userId"] == id)
+            || (!login.is_empty() && ["login", "author"].iter().any(|k| i[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login)))));
+        s.alerts.retain(|a| !theirs(a));
+        if theirs(&s.live["alert"]["item"]) {
+            s.live["alert"] = Value::Null;
+            self.emit_live(s);
+        }
+        let gone: Map<String, Value> = s.store.data["latest"].as_object().into_iter().flatten().filter(|(_, l)| theirs(l)).map(|(k, _)| (k.clone(), Value::Null)).collect();
+        if !gone.is_empty() {
+            self.keep(s, &json!({ "latest": gone }));
+        }
         // Somebody banned doesn't belong in the credits either.
         s.thanks.retain(|t| t["source"] != source || !((!id.is_empty() && t["userId"] == id)
             || (!login.is_empty() && ["login", "author"].iter().any(|k| t[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login))))));
@@ -541,6 +586,129 @@ impl Hub {
         Ok(result)
     }
 
+    // ---------- alerts, goals, latest ----------
+
+    /// Saves something the program itself noticed. A full disk must not stop the chat.
+    fn keep(&self, s: &mut Inner, patch: &Value) {
+        match s.store.patch(patch) {
+            Ok(()) => self.emit(s, json!({ "t": "settings", "settings": s.store.data })),
+            Err(e) => crate::log::line(format!("couldn't save control.json: {e}")),
+        }
+    }
+
+    fn count_event(&self, s: &mut Inner, item: &Value) {
+        let kind = item["type"].as_str().unwrap_or("");
+        let fresh = s.store.data["overlays"]["goal"]["fresh"] == true;
+        let (latest, goal, n) = match kind {
+            "follow" | "subscriber" => ("follow", "follow", 1),
+            "sub" | "member" => ("sub", "sub", 1),
+            // A renewal is nobody new, but it does count towards "subs in this stream".
+            "resub" | "milestone" => ("sub", "sub", i64::from(fresh)),
+            "gift" => ("sub", "sub", item["count"].as_i64().unwrap_or(1).max(1)),
+            "raid" => ("raid", "", 0),
+            _ => ("support", "", 0),
+        };
+        let mut patch = if item["anonymous"] == true || item["author"] == "" { json!({}) } else {
+            json!({ "latest": { latest: {
+                "author": item["author"], "source": item["source"], "type": kind, "count": item["count"], "amount": item["amount"], "userId": item["userId"], "login": item["login"]
+            } } })
+        };
+        if n > 0 {
+            let value = s.store.data["overlays"]["goal"][goal]["value"].as_i64().unwrap_or(0);
+            patch["overlays"] = json!({ "goal": { goal: { "value": value + n } } });
+        }
+        self.keep(s, &patch);
+    }
+
+    /// Test events from Streamer.bot do show: that is what its test button is for. They are never counted.
+    fn queue_alert(&self, s: &mut Inner, item: &Value) {
+        let group = match item["type"].as_str() {
+            Some("follow" | "subscriber") => "follow",
+            Some("sub" | "resub" | "gift" | "member" | "milestone") => "sub",
+            Some("raid") => "raid",
+            Some("reward") => "reward",
+            _ => "support",
+        };
+        if s.store.data["overlays"]["alert"][group] != true {
+            return;
+        }
+        // Many follows at once (after a raid, or bots) share one alert instead of blocking the rest for minutes.
+        if group == "follow" {
+            if let Some(waiting) = s.alerts.iter_mut().find(|a| ["follow", "subscriber"].iter().any(|t| a["type"] == *t)) {
+                waiting["others"] = json!(waiting["others"].as_i64().unwrap_or(0) + 1);
+                return;
+            }
+        }
+        if s.alerts.len() < ALERTS {
+            s.alerts.push_back(item.clone());
+            s.live["alertsWaiting"] = json!(s.alerts.len());
+            if s.live["alertsPaused"] == true {
+                self.emit_live(s);
+            }
+        }
+    }
+
+    /// How many sources show alerts. With none, the Live page doesn't talk about them.
+    pub fn alert_page(&self, by: i64) {
+        let mut s = self.lock();
+        s.live["alertPages"] = json!((s.live["alertPages"].as_i64().unwrap_or(0) + by).max(0));
+        self.emit_live(&s);
+    }
+
+    pub fn alert(&self, body: &Value) -> Reply {
+        let mut s = self.lock();
+        match body["do"].as_str() {
+            Some("test") => {
+                let kind = body["type"].as_str().filter(|t| ["follow", "sub", "gift", "raid", "superchat", "cheer"].contains(t)).unwrap_or("follow");
+                let count = match kind { "gift" => json!(5), "raid" => json!(24), "cheer" => json!(300), _ => Value::Null };
+                let text = if ["superchat", "cheer"].contains(&kind) { "¡Aguante el stream! Kappa" } else { "" };
+                let source = if kind == "superchat" { "YouTube" } else { "Twitch" };
+                s.alerts.push_front(json!({
+                    "kind": "event", "key": format!("test/{}", uuid::Uuid::new_v4()), "source": source, "at": now(), "type": kind, "author": "Kosmik",
+                    "count": count, "amount": if kind == "superchat" { "ARS 2.500" } else { "" }, "text": text, "test": true
+                }));
+            }
+            Some("again") => {
+                let key = body["key"].as_str().unwrap_or("");
+                let item = s.items.iter().find(|i| i["key"] == key && i["kind"] == "event").cloned().ok_or((404, "gone"))?;
+                s.alerts.push_front(item);
+            }
+            Some("skip") => {
+                s.live["alert"] = Value::Null;
+                s.alert_at = now() + ALERT_GAP;
+            }
+            Some("pause") => s.live["alertsPaused"] = json!(body["on"] == true),
+            // Drops what waits. The one on screen finishes.
+            Some("empty") => s.alerts.clear(),
+            _ => return Err((400, "invalid")),
+        }
+        s.live["alertsWaiting"] = json!(s.alerts.len());
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
+    /// One alert at a time. Returns whether anything changed.
+    fn next_alert(&self, s: &mut Inner, t: i64) -> bool {
+        if s.live["alert"].is_object() {
+            if s.live["alert"]["until"].as_i64().is_some_and(|u| u > t) {
+                return false;
+            }
+            s.live["alert"] = Value::Null;
+            s.alert_at = t + ALERT_GAP;
+            return true;
+        }
+        if s.live["alertsPaused"] == true || t < s.alert_at {
+            return false;
+        }
+        let Some(item) = s.alerts.pop_front() else { return false };
+        let seconds = s.store.data["overlays"]["alert"]["seconds"].as_i64().unwrap_or(7);
+        // Behind schedule: the ones waiting get shorter turns.
+        let long = if s.alerts.len() > 3 { seconds.min(4) } else { seconds } * 1000;
+        s.live["alert"] = json!({ "item": item, "shownAt": t, "until": t + long });
+        s.live["alertsWaiting"] = json!(s.alerts.len());
+        true
+    }
+
     // ---------- on stream ----------
 
     pub fn feature(&self, body: &Value) -> Reply {
@@ -586,6 +754,13 @@ impl Hub {
     /// Quick clicks from two docks must all count, so the sum happens here.
     pub fn count(&self, body: &Value) -> Reply {
         let mut s = self.lock();
+        if let Some(goal) = body["goal"].as_str().filter(|g| crate::store::GOALS.contains(g)) {
+            let value = s.store.data["overlays"]["goal"][goal]["value"].as_i64().unwrap_or(0);
+            let next = body["to"].as_i64().unwrap_or_else(|| value.saturating_add(body["by"].as_i64().unwrap_or(1)));
+            s.store.patch(&json!({ "overlays": { "goal": { goal: { "value": next.max(0) } } } })).map_err(|_| (500, "not_saved"))?;
+            self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
+            return Ok(json!({ "ok": true }));
+        }
         let mut list = s.store.data["overlays"]["counters"].clone();
         let one = list.as_array_mut().into_iter().flatten().find(|c| c["id"] == body["id"]).ok_or((404, "invalid"))?;
         let value = body["to"].as_i64().unwrap_or_else(|| one["value"].as_i64().unwrap_or(0).saturating_add(body["by"].as_i64().unwrap_or(1)));
@@ -667,7 +842,7 @@ impl Hub {
     pub fn tick(&self, votes_changed: &mut usize) {
         let mut s = self.lock();
         let t = now();
-        let mut changed = false;
+        let mut changed = self.next_alert(&mut s, t);
         if s.live["featured"]["until"].as_i64().is_some_and(|u| u <= t) {
             s.live["featured"] = Value::Null;
             changed = true;
@@ -857,6 +1032,83 @@ mod tests {
         assert!(hub.lock().thanks.is_empty());
         let c = hub.lock().live["credits"].clone();
         assert_eq!((c["support"].as_array().unwrap().len(), c["raid"][0]["author"].as_str(), c["follow"].as_array().unwrap().len()), (1, Some("Beto"), 0));
+    }
+
+    fn happen(hub: &Hub, source: &str, kind: &str, id: &str, name: &str, extra: Value) {
+        let mut data = json!({"eventId":id,"user":{"id":name,"name":name,"login":name},"targetUser":{"id":name,"name":name},"from_broadcaster_user_name":name});
+        for (k, v) in extra.as_object().into_iter().flatten() { data[k] = v.clone(); }
+        for s in events::read(source, kind, &data, now()) { hub.signal(s); }
+    }
+
+    #[test]
+    fn alerts_take_turns_and_a_wave_of_follows_shares_one() {
+        let (hub, _rx, _) = hub();
+        let on_stream = || hub.lock().live["alert"]["item"].clone();
+        let next = || {
+            let mut s = hub.lock();
+            s.live["alert"] = Value::Null;
+            s.alert_at = 0;
+            drop(s);
+            hub.tick(&mut 0);
+        };
+        for (i, name) in ["Ana", "Beto", "Clara"].iter().enumerate() { happen(&hub, "Twitch", "Follow", &i.to_string(), name, json!({})); }
+        happen(&hub, "Twitch", "Raid", "r", "Dani", json!({"viewers":9}));
+        next();
+        assert_eq!((on_stream()["author"].clone(), on_stream()["others"].clone()), (json!("Ana"), json!(2)));
+        assert_eq!(hub.lock().live["alertsWaiting"], 1);
+        hub.tick(&mut 0);
+        assert_eq!(on_stream()["author"], "Ana", "still its turn");
+        hub.alert(&json!({"do":"pause","on":true})).unwrap();
+        next();
+        assert!(on_stream().is_null(), "paused: the raid waits");
+        hub.alert(&json!({"do":"pause","on":false})).unwrap();
+        next();
+        assert_eq!(on_stream()["author"], "Dani");
+        // Rewards are off unless asked for. Test events show, and count for nothing.
+        happen(&hub, "Twitch", "RewardRedemption", "w", "Eva", json!({}));
+        happen(&hub, "Twitch", "Follow", "t", "Tester", json!({"isTest":true}));
+        assert_eq!(hub.lock().alerts.len(), 1);
+        assert_eq!(hub.lock().store.data["overlays"]["goal"]["follow"]["value"], 3);
+        hub.alert(&json!({"do":"again","key":"Twitch/Raid/r"})).unwrap();
+        next();
+        assert_eq!(on_stream()["author"], "Dani");
+        assert_eq!(hub.alert(&json!({"do":"again","key":"nope"})), Err((404, "gone")));
+    }
+
+    #[test]
+    fn a_banned_follower_leaves_the_alerts_and_the_latest_names() {
+        let (hub, _rx, _) = hub();
+        happen(&hub, "Twitch", "Follow", "1", "Troll", json!({}));
+        hub.tick(&mut 0);
+        happen(&hub, "Twitch", "Follow", "2", "troll", json!({}));
+        assert_eq!(hub.lock().store.data["latest"]["follow"]["source"], "Twitch");
+        hub.signal(Signal::Purge { source: "Twitch".into(), id: String::new(), login: "troll".into() });
+        let s = hub.lock();
+        assert!(s.live["alert"].is_null() && s.alerts.is_empty() && s.store.data["latest"]["follow"].is_null());
+    }
+
+    #[test]
+    fn goals_count_people_and_gifts_once() {
+        let (hub, _rx, _) = hub();
+        let goal = |k: &str| hub.lock().store.data["overlays"]["goal"][k]["value"].as_i64().unwrap();
+        happen(&hub, "Twitch", "Follow", "1", "Ana", json!({}));
+        happen(&hub, "Twitch", "Follow", "2", "Ana", json!({}));
+        happen(&hub, "YouTube", "NewSubscriber", "3", "Ana", json!({}));
+        assert_eq!(goal("follow"), 2, "following twice is once; another platform is another follow");
+        happen(&hub, "Kick", "MassGiftSubscription", "4", "Beto", json!({"recipients":[1,2,3]}));
+        for i in 5..8 { happen(&hub, "Kick", "GiftSubscription", &i.to_string(), "Beto", json!({})); }
+        happen(&hub, "Kick", "GiftSubscription", "8", "Clara", json!({}));
+        happen(&hub, "Twitch", "GiftBomb", "9", "", json!({"isAnonymous":true,"total":2}));
+        assert_eq!(goal("sub"), 6);
+        assert_eq!(hub.lock().store.data["latest"]["sub"]["author"], "Clara");
+        happen(&hub, "Twitch", "ReSub", "10", "Dani", json!({"cumulativeMonths":4}));
+        assert_eq!(goal("sub"), 6, "a renewal is nobody new");
+        hub.count(&json!({"goal":"custom","by":3})).unwrap();
+        hub.patch(&json!({"overlays":{"goal":{"fresh":true}}})).unwrap();
+        hub.signal(Signal::Streaming(true));
+        assert_eq!((goal("follow"), goal("sub"), goal("custom")), (0, 0, 0));
+        happen(&hub, "Twitch", "ReSub", "11", "Dani", json!({"cumulativeMonths":5}));
+        assert_eq!(goal("sub"), 1);
     }
 
     #[test]

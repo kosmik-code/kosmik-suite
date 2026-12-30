@@ -29,8 +29,11 @@ export function fillRow(row, m, { map, label, overlay }) {
     const at = new Date(m.at || Date.now());
     row.append(element('time', at.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' })));
   }
-  for (const s of sources(m)) row.append(icon(s));
-  if (m.test) row.append(element('span', 'Test', 'badge'));
+  // On stream the icon, the badges and the name stay on one line, however long the name is.
+  const who = overlay ? element('span', '', 'who') : row;
+  if (overlay) row.append(who);
+  for (const s of sources(m)) who.append(icon(s));
+  if (m.test) who.append(element('span', 'Test', 'badge'));
   if (m.first && !overlay) row.append(element('span', label?.('first') || '1st', 'badge tone-ok'));
   for (const badge of (m.badges || []).slice(0, 6)) {
     const url = imageURL(badge.imageUrl ?? badge.ImageUrl);
@@ -40,11 +43,12 @@ export function fillRow(row, m, { map, label, overlay }) {
     img.title = img.alt = badge.name ?? badge.Name ?? '';
     img.referrerPolicy = 'no-referrer';
     img.onerror = () => img.remove();
-    row.append(img);
+    who.append(img);
   }
   const name = element('bdi', m.author || '…', 'name');
   if (/^#[\da-f]{6}$/i.test(m.color)) name.style.setProperty('--user', m.color);
-  row.append(name, ' ');
+  who.append(name);
+  row.append(' ');
   if (m.kind === 'event') row.append(element('span', label?.('event', m) || '', 'what'), ' ');
   if (m.reply && !overlay) row.insertBefore(element('small', '↪ ' + m.reply.author + ': ' + m.reply.text, 'quote'), row.firstChild);
   const body = element('span', '', 'body');

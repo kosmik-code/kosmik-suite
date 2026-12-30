@@ -85,8 +85,17 @@ async fn page(State(app): State<App>, req: Request) -> Response {
     }
 }
 
-async fn socket(State(app): State<App>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.max_message_size(1024).on_upgrade(move |ws| serve(app.hub, ws))
+async fn socket(State(app): State<App>, req: axum::http::Uri, upgrade: WebSocketUpgrade) -> Response {
+    let alerts = req.query() == Some("show=alert");
+    upgrade.max_message_size(1024).on_upgrade(move |ws| async move {
+        if alerts {
+            app.hub.alert_page(1);
+        }
+        serve(app.hub.clone(), ws).await;
+        if alerts {
+            app.hub.alert_page(-1);
+        }
+    })
 }
 async fn serve(hub: Arc<Hub>, mut ws: WebSocket) {
     let (hello, mut changes) = hub.join();
@@ -155,6 +164,7 @@ pub fn router(app: App) -> Router {
         .route("/api/timer", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.timer(&b)) }))
         .route("/api/count", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.count(&b)) }))
         .route("/api/credits", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.credits(b["show"] == true)) }))
+        .route("/api/alert", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.alert(&b)) }))
         .route("/api/poll", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.poll(&b)) }))
         .route("/api/obs", post(|State(a): S, Json(b): Json<Value>| async move {
             let _turn = a.obs_turn.lock().await;

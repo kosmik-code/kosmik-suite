@@ -43,9 +43,10 @@ export function tokens(base, style) {
   }
   if (own || style.opacity != null) out.panel = css([panel[0], panel[1], panel[2], alpha]);
   const accent = parse(style.accent || '');
-  if (accent || own) {
+  if (accent || own || alpha < .6) {
     const picked = accent || parse(base.accent);
-    out.accent = css(readable(picked, panel, text));
+    // With the game showing through, a colour needs more contrast than on a solid panel.
+    out.accent = css(readable(picked, panel, text, alpha < .6 ? 8 : 4.5));
     // Poll bars and progress carry words on top, so they give way to them.
     out.fill = css(readable(mix(panel, picked, .5), text, light(text) > .4 ? black : white));
   }

@@ -53,6 +53,7 @@ export function mountLive(state, go, panes) {
       add(m.done ? 'act.undone' : 'act.thanked', () => post('done', { key:m.key, done:!m.done }));
       if (m.type === 'raid' && m.source === 'Twitch' && m.login) add('act.shoutout', () => shoutout(m));
       if (m.text) add('act.show', () => feature(m));
+      if (state.live.alertPages) add('act.alert', async () => report(await post('alert', { do:'again', key:m.key }), t('done.alert')));
       return row;
     }
     if (m.removed) return row;
@@ -296,6 +297,23 @@ export function mountLive(state, go, panes) {
     }
     byId('counterAdd').hidden = list.length >= 6;
   }
+  // Goals fill themselves. These are for what the platforms didn't report.
+  function goals() {
+    const all = state.settings.overlays.goal, list = ['follow', 'sub', 'custom'].filter(g => all[g].show), box = byId('goals');
+    if ([...box.children].map(r => r.dataset.id).join() !== list.join()) box.replaceChildren(...list.map(id => {
+      const row = element('div', '', 'goal-line'), step = by => button(by > 0 ? '+' : '−', () => post('count', { goal:id, by }), 'step');
+      row.dataset.id = id;
+      row.append(element('span'), step(-1), element('b', '', 'num'), step(1));
+      return row;
+    }));
+    for (const row of box.children) {
+      const g = all[row.dataset.id], [name, less, value, plus] = row.children;
+      name.textContent = g.name || t('goal.' + row.dataset.id);
+      value.textContent = g.value + ' / ' + g.target;
+      for (const [b, key] of [[less, 'counter.less'], [plus, 'counter.more']]) { b.title = t(key); b.setAttribute('aria-label', name.textContent + ': ' + t(key)); }
+    }
+  }
+  byId('pauseAlerts').onclick = () => post('alert', { do:'pause', on:!state.live.alertsPaused });
   byId('creditsGo').onclick = async () => {
     const r = await post('credits', { show:!state.live.credits });
     if (r.error) toast(why(r.error), 'warn');
@@ -436,6 +454,10 @@ export function mountLive(state, go, panes) {
     const f = state.live.featured;
     if (f) add('feat' + f.shownAt + f.until, t('ban.featured', { name:f.item.author }), 'live', [
       [t('ban.hide'), () => post('feature', { key:null })], ...(f.until && f.item.key !== 'sample' ? [[t('ban.pin'), () => post('feature', { key:f.item.key, seconds:0 })]] : [])], f.until);
+    const { alert, alertsWaiting:more, alertsPaused } = state.live;
+    if (state.live.alertPages && (alert || alertsPaused)) add('alert' + alert?.shownAt + more + alertsPaused, [alertsPaused ? t('ban.alerts.paused') : t('ban.alert', { name:alert.item.author || t('someone') }), more && t('ban.alerts.more', { n:more })].filter(Boolean).join(' · '), alertsPaused ? 'warn' : 'live', [
+      ...(alert ? [[t('ban.skip'), () => post('alert', { do:'skip' })]] : []), ...(alertsPaused ? [[t('ban.resume'), () => post('alert', { do:'pause', on:false }), true]] : []),
+      ...(more ? [[t('ban.empty'), () => post('alert', { do:'empty' })]] : [])]);
     const poll = state.live.poll;
     if (poll) {
       const tallies = poll.options.map((o, i) => (i + 1) + ' ' + o.text + ' (' + o.votes + ')').join(' · ');
@@ -474,6 +496,9 @@ export function mountLive(state, go, panes) {
     }
     byId('hideChat').textContent = t(state.live.chatHidden ? 'tool.show' : 'tool.hide');
     byId('hideChat').classList.toggle('danger', state.live.chatHidden);
+    byId('pauseAlerts').hidden = !state.live.alertPages && !state.live.alertsPaused;
+    byId('pauseAlerts').textContent = t(state.live.alertsPaused ? 'tool.alerts.on' : 'tool.alerts.off');
+    byId('pauseAlerts').classList.toggle('danger', state.live.alertsPaused);
     byId('creditsGo').textContent = t(state.live.credits ? 'credits.stop' : 'credits.go');
     chips();
     banners();
@@ -488,6 +513,7 @@ export function mountLive(state, go, panes) {
     set('topicText', state.settings.overlays.topic.text);
     topicButton();
     counters();
+    goals();
     if (!byId('moments').contains(document.activeElement)) moments();
     filter();
     banners();

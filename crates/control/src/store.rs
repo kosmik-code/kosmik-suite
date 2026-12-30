@@ -6,7 +6,13 @@ use std::path::{Path, PathBuf};
 
 pub const PLATFORMS: [&str; 3] = ["Twitch", "Kick", "YouTube"];
 pub const SCREENS: [&str; 3] = ["starting", "brb", "ending"];
-pub const OVERLAYS: [&str; 11] = ["chat", "featured", "poll", "song", "topic", "timer", "title", "uptime", "counter", "screen", "credits"];
+pub const OVERLAYS: [&str; 18] = [
+    "chat", "featured", "poll", "song", "topic", "timer", "title", "uptime", "counter", "screen", "credits",
+    "alert", "goal", "latest", "viewers", "links", "camera", "emotes",
+];
+pub const GOALS: [&str; 3] = ["follow", "sub", "custom"];
+pub const LATEST: [&str; 4] = ["follow", "sub", "support", "raid"];
+const LINKS: [&str; 10] = ["Twitch", "Kick", "YouTube", "Discord", "Instagram", "TikTok", "X", "Bluesky", "Web", "Text"];
 
 pub struct Store {
     file: PathBuf,
@@ -49,7 +55,7 @@ fn style(v: &Value) -> Value {
     let size = |k: &str, min, max| if v[k].is_number() { number(&v[k], min, max, min) } else { Value::Null };
     json!({
         "accent": color(&v["accent"]), "panel": color(&v["panel"]), "opacity": size("opacity", 0, 100), "radius": size("radius", 0, 40),
-        "font": choice(&v["font"], &["", "segoe", "bahnschrift", "consolas", "georgia"]),
+        "font": choice(&v["font"], &["", "segoe", "bahnschrift", "consolas", "georgia", "trebuchet", "cambria", "impact"]),
         "frame": choice(&v["frame"], &["", "none", "outline", "shadow", "hard"]),
         "motion": choice(&v["motion"], &["", "off", "fade", "slide", "pop"])
     })
@@ -96,6 +102,26 @@ pub fn clean(v: &Value) -> Value {
         "marker": flag(&m["marker"], false), "clip": text(&m["clip"], 300, "")
     })).collect();
     let skip = moments.len().saturating_sub(200);
+    let mut goals = Map::new();
+    for (id, target) in GOALS.into_iter().zip([100, 10, 10]) {
+        let g = &o["goal"][id];
+        goals.insert(id.into(), json!({
+            "show": flag(&g["show"], id == "follow"), "name": text(&g["name"], 60, ""),
+            "value": number(&g["value"], 0, 9_999_999, 0), "target": number(&g["target"], 1, 9_999_999, target)
+        }));
+    }
+    goals.insert("fresh".into(), flag(&o["goal"]["fresh"], false));
+    let links: Vec<Value> = o["links"]["list"].as_array().into_iter().flatten().take(8)
+        .map(|l| json!({ "kind": choice(&l["kind"], &LINKS), "text": text(&l["text"], 80, "") })).collect();
+    // Who came last, kept between streams.
+    let mut latest = Map::new();
+    for id in LATEST {
+        let l = &v["latest"][id];
+        latest.insert(id.into(), if l["author"].as_str().is_some_and(|a| !a.is_empty()) {
+            json!({ "author": text(&l["author"], 80, ""), "source": text(&l["source"], 40, ""), "type": text(&l["type"], 20, ""),
+                "count": l["count"].as_i64(), "amount": text(&l["amount"], 40, ""), "userId": text(&l["userId"], 80, ""), "login": text(&l["login"], 80, "") })
+        } else { Value::Null });
+    }
     json!({
         "version": 1,
         "bot": { "host": text(&v["bot"]["host"], 120, "127.0.0.1"), "port": number(&v["bot"]["port"], 1, 65535, 8081) },
@@ -107,12 +133,17 @@ pub fn clean(v: &Value) -> Value {
             "commands": flag(&v["chat"]["commands"], false)
         },
         "clip": flag(&v["clip"], true),
+        "latest": latest,
         "overlays": {
-            "look": choice(&o["look"], &["studio", "daylight", "pixel", "print", "trackside"]),
+            "look": choice(&o["look"], &["studio", "daylight", "pixel", "print", "trackside", "bubble", "blueprint", "marquee", "ticket"]),
             "lang": choice(&o["lang"], &["both", "es", "en"]),
             "featured": {
-                "seconds": number(&o["featured"]["seconds"], 0, 120, 12)
+                "seconds": number(&o["featured"]["seconds"], 0, 120, 12), "layout": choice(&o["featured"]["layout"], &["card", "bar"])
             },
+            "poll": { "layout": choice(&o["poll"]["layout"], &["card", "wide"]) },
+            "counter": { "layout": choice(&o["counter"]["layout"], &["row", "column", "versus"]) },
+            "screen": { "layout": choice(&o["screen"]["layout"], &["card", "split"]) },
+            "credits": { "layout": choice(&o["credits"]["layout"], &["roll", "pages"]) },
             "style": style(&o["style"]),
             "own": own,
             "song": {
@@ -126,8 +157,27 @@ pub fn clean(v: &Value) -> Value {
             "title": { "seconds": number(&o["title"]["seconds"], 0, 120, 12) },
             "uptime": { "label": flag(&o["uptime"]["label"], true) },
             "counters": counters,
+            "goal": goals,
+            "alert": {
+                "seconds": number(&o["alert"]["seconds"], 3, 30, 7), "text": flag(&o["alert"]["text"], true),
+                "follow": flag(&o["alert"]["follow"], true), "sub": flag(&o["alert"]["sub"], true), "raid": flag(&o["alert"]["raid"], true),
+                "support": flag(&o["alert"]["support"], true), "reward": flag(&o["alert"]["reward"], false),
+                "sound": choice(&o["alert"]["sound"], &["none", "chime", "pop", "arcade"]), "volume": number(&o["alert"]["volume"], 0, 100, 40)
+            },
+            "latest": {
+                "layout": choice(&o["latest"]["layout"], &["list", "turns"]),
+                "follow": flag(&o["latest"]["follow"], true), "sub": flag(&o["latest"]["sub"], true),
+                "support": flag(&o["latest"]["support"], true), "raid": flag(&o["latest"]["raid"], false)
+            },
+            "viewers": { "each": flag(&o["viewers"]["each"], true) },
+            "links": { "layout": choice(&o["links"]["layout"], &["turns", "list"]), "seconds": number(&o["links"]["seconds"], 3, 120, 10), "rest": number(&o["links"]["rest"], 0, 900, 0), "list": links },
+            "camera": {
+                "shape": choice(&o["camera"]["shape"], &["wide", "classic", "square", "tall", "round"]),
+                "name": text(&o["camera"]["name"], 40, ""), "line": text(&o["camera"]["line"], 60, "")
+            },
+            "emotes": { "when": choice(&o["emotes"]["when"], &["all", "combo"]), "size": number(&o["emotes"]["size"], 32, 200, 80), "limit": number(&o["emotes"]["limit"], 3, 60, 24) },
             "chat": {
-                "style": choice(&o["chat"]["style"], &["cards", "plain"]),
+                "style": choice(&o["chat"]["style"], &["cards", "plain", "rows"]),
                 "size": number(&o["chat"]["size"], 12, 64, 28), "limit": number(&o["chat"]["limit"], 1, 50, 8),
                 "fade": number(&o["chat"]["fade"], 0, 300, 30), "delay": number(&o["chat"]["delay"], 0, 10, 0),
                 "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false)

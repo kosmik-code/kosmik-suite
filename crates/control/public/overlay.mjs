@@ -1,9 +1,10 @@
 // Everything here ends up on stream: no controls, no errors, no status. Nothing to show means empty.
 import { connect } from './client.mjs';
-import { tokens, vivid } from './color.mjs';
+import { css, parse, tokens, vivid } from './color.mjs';
 import { catalog } from './emotes.mjs';
 import { fillRow, visible } from './feed.mjs';
 import { setLanguage, t } from './i18n.mjs';
+import { play } from './sound.mjs';
 import { clock, element, icon } from './ui.mjs';
 
 const params = new URLSearchParams(location.search);
@@ -12,6 +13,7 @@ const kind = location.pathname.split('/')[2] || 'chat';
 let preview = params.has('preview'), begun = false;
 const stage = document.getElementById('stage');
 document.body.className = kind;
+document.documentElement.dataset.kind = kind;
 const maps = {};
 let online = false;
 
@@ -38,7 +40,7 @@ function options() {
   const n = (key, min, max, value) => { const x = parseInt(params.get(key), 10); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : value; };
   return {
     platform:params.get('platform') || '', size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
-    plain:(params.get('style') || s.style) === 'plain', commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
+    style:params.get('style') || s.style, commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
     ignore:[...state.settings.chat.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
   };
 }
@@ -80,7 +82,7 @@ function redrawChat() {
   for (const key of [...rows.keys()]) drop(key);
   const o = options();
   document.body.style.fontSize = o.size + 'px';
-  document.body.classList.toggle('plain', o.plain);
+  for (const name of ['plain', 'rows']) document.body.classList.toggle(name, o.style === name);
   if (state.live.chatHidden && !preview) return;
   for (const m of preview ? sample : state.items) receive(m);
 }
@@ -89,9 +91,9 @@ function redrawChat() {
 let card, cardKey, removing;
 function featured() {
   const f = preview ? { shownAt:1, item:{ ...sample[2], text:'¿Cuándo sale el video de Elden Ring? Lo estoy esperando hace meses 🎮' } } : state.live.featured;
-const key = f && f.item.key + '/' + f.shownAt;
+  const key = f && f.item.key + '/' + f.shownAt + '/' + settings().featured.layout;
   if (key === cardKey) return;
-  const pinned = card && f && cardKey?.startsWith(f.item.key + '/');
+  const pinned = card && f && cardKey?.startsWith(f.item.key + '/') && cardKey.endsWith('/' + settings().featured.layout);
   cardKey = key;
   if (pinned) return;
   if (card) {
@@ -104,7 +106,7 @@ const key = f && f.item.key + '/' + f.shownAt;
   removing = false;
   if (!f) return;
   const m = f.item;
-  card = element('article', '', 'panel message');
+  card = element('article', '', 'panel message' + (settings().featured.layout === 'bar' ? ' message-bar' : ''));
   const head = element('header');
   const name = element('bdi', m.author, 'name');
   if (/^#[\da-f]{6}$/i.test(m.color)) name.style.setProperty('--user', m.color);
@@ -236,9 +238,11 @@ function uptime() {
 function counter() {
   let list = settings().counters.filter(c => c.show);
   if (preview && !list.length) list = [{ id:'a', name:'Muertes', value:7 }, { id:'b', name:'Wins', value:3 }];
-  const p = present(list.length ? JSON.stringify(list.map(c => [c.id, c.name])) : null, box => {
+  const versus = settings().counter.layout === 'versus' && list.length === 2;
+  const layout = versus ? 'versus' : settings().counter.layout === 'column' ? 'column' : 'row';
+  const p = present(list.length ? layout + JSON.stringify(list.map(c => [c.id, c.name])) : null, box => {
     for (const c of list) { const one = element('div', '', 'count'); if (c.name) line(one, c.name, 'kicker'); one.append(element('b', String(c.value))); box.append(one); }
-  });
+  }, 'count-' + layout);
   if (p) p.querySelectorAll('b').forEach((b, i) => {
     const value = String(list[i].value);
     if (b.textContent === value) return;
@@ -250,27 +254,62 @@ function counter() {
 }
 
 // ---------- credits ----------
-let creditsKey;
+let creditsKey, creditPages;
+function person(n) {
+  const row = element('div', '', 'person');
+  row.append(icon(n.source), element('bdi', n.author));
+  return row;
+}
+function turnCredits() {
+  const p = creditPages;
+  if (!p?.pages.length) return;
+  const at = Math.floor((Date.now() - p.from) / p.each);
+  const now = preview ? at % p.pages.length : Math.min(p.pages.length - 1, Math.max(0, at));
+  if (now === p.shown) return;
+  p.shown = now;
+  const page = element('div', '', 'roll enter');
+  line(page, p.pages[now].title, 'kicker');
+  for (const n of p.pages[now].names) page.append(person(n));
+  p.box.lastElementChild.replaceWith(page);
+}
 function credits() {
   const names = (source, ...list) => list.map(author => ({ author, source }));
   const c = preview ? { startedAt:Date.now() - 4000, until:Date.now() + 26000, support:names('Twitch', 'alan_92', 'NoahPlays', 'Clara'), raid:names('Twitch', 'AnaPlays'), follow:names('Kick', 'lucia_vt', 'el_pibe', 'ramiro') } : state.live.credits;
-  const key = c && (preview ? lang() : c.startedAt);
-  if (key === creditsKey) return;
+  const key = c && (preview ? '' : c.startedAt) + lang() + settings().credits.layout;
+  if (key === creditsKey) return turnCredits();
   creditsKey = key;
   stage.replaceChildren();
+  creditPages = null;
   if (!c) return;
   const box = element('article', '', 'panel'), roll = element('div', '', 'roll');
-  line(roll, both('¡Gracias!', 'Thank you!'), 'headline');
-  for (const [group, es, en] of [['support', 'Apoyaron el stream', 'Supporters'], ['raid', 'Raids', 'Raids'], ['follow', 'Nuevos seguidores', 'New followers']]) {
+  const thanks = parent => {
+    if (lang() !== 'en') line(parent, '¡Gracias!', 'headline');
+    if (lang() !== 'es') line(parent, 'Thank you!', lang() === 'both' ? 'second' : 'headline');
+  };
+  const groups = [['support', 'Apoyaron el stream', 'Supporters'], ['raid', 'Raids', 'Raids'], ['follow', 'Nuevos seguidores', 'New followers']];
+  if (settings().credits.layout === 'pages') {
+    // Six names at a time, turned at the same moment in every source.
+    const pages = groups.flatMap(([group, es, en]) => Array.from({ length:Math.ceil(c[group].length / 6) }, (_, i) => ({ title:es === en ? es : both(es, en), names:c[group].slice(i * 6, i * 6 + 6) })));
+    creditPages = { box, pages, from:c.startedAt, each:Math.max(2500, (c.until - c.startedAt) / Math.max(1, pages.length)), shown:-1 };
+    const head = element('header');
+    thanks(head);
+    box.classList.add('paged');
+    box.append(head, roll);
+    stage.append(box);
+    return turnCredits();
+  }
+  thanks(roll);
+  for (const [group, es, en] of groups) {
     if (!c[group].length) continue;
     line(roll, es === en ? es : both(es, en), 'kicker');
-    for (const n of c[group]) { const row = element('div', '', 'person'); row.append(icon(n.source), element('bdi', n.author)); roll.append(row); }
+    for (const n of c[group]) roll.append(person(n));
   }
   box.append(roll);
   stage.append(box);
   // Joining late or reloading lands where the roll already is.
-  roll.animate([{ transform:'translateY(' + box.clientHeight + 'px)' }, { transform:'translateY(-' + roll.offsetHeight + 'px)' }],
-    { duration:c.until - c.startedAt, delay:c.startedAt - Date.now(), fill:'both', iterations:preview ? Infinity : 1 });
+  // The preview starts with the thanks already in view.
+  roll.animate([{ transform:'translateY(' + box.clientHeight * (preview ? .25 : 1) + 'px)' }, { transform:'translateY(-' + roll.offsetHeight + 'px)' }],
+    { duration:c.until - c.startedAt, delay:preview ? 0 : c.startedAt - Date.now(), fill:'both', iterations:preview ? Infinity : 1 });
 }
 
 // ---------- starting, break, ending ----------
@@ -283,7 +322,8 @@ function screen() {
   const left = ends - Date.now();
   // Just past zero there is still something to say; long after, there isn't.
   const time = !ends || left < -900000 ? '' : left > 0 ? clock(Math.ceil(left / 1000)) : both('¡Ya casi!', 'Any moment now');
-  const key = JSON.stringify([s, info, lang(), !!time]);
+  const split = settings().screen.layout === 'split';
+  const key = JSON.stringify([s, info, lang(), !!time, split]);
   if (key !== screenKey) {
     screenKey = key;
     const parts = [];
@@ -295,7 +335,11 @@ function screen() {
     add(s.line, 'line');
     if (time) add(' ', 'left');
     stage.replaceChildren();
-    if (parts.length) { const p = element('article', '', 'panel'); p.append(...parts); stage.append(p); }
+    if (parts.length) {
+      const p = element('article', '', 'panel' + (split ? ' split' : ''));
+      if (split) { const side = element('div'); side.append(...parts.filter(e => e.className !== 'left')); p.append(side, ...parts.filter(e => e.className === 'left')); } else p.append(...parts);
+      stage.append(p);
+    }
   }
   const shown = stage.querySelector('.left');
   if (shown && shown.textContent !== time) { shown.textContent = time; shown.classList.toggle('words', left <= 0); }
@@ -306,10 +350,12 @@ let pollKey;
 function poll() {
   const p = preview ? { question:'¿Qué jugamos después?', phase:'open', endsAt:Date.now() + 42000, total:25, options:[{ text:'League of Legends', votes:14 }, { text:'Minecraft', votes:8 }, { text:'Dead by Daylight', votes:3 }] } : state.live.poll;
   if (!p) { stage.replaceChildren(); pollKey = null; return; }
-  const key = p.question + p.options.map(o => o.text).join('|') + p.endsAt * !preview;
+  const wide = settings().poll.layout === 'wide';
+  const key = wide + p.question + p.options.map(o => o.text).join('|') + p.endsAt * !preview;
   if (key !== pollKey) {
     pollKey = key;
-    const panel = element('article', '', 'panel poll-card enter');
+    const panel = element('article', '', 'panel poll-card enter' + (wide ? ' poll-wide' : ''));
+    panel.style.setProperty('--n', p.options.length);
     const q = element('h1', p.question);
     q.dir = 'auto';
     panel.append(q);
@@ -337,15 +383,186 @@ function poll() {
       : both('Escribí 1–' + n, 'Type 1–' + n) + ' · ' + clock(Math.ceil((p.endsAt - Date.now()) / 1000)) + ' · ' + votes;
 }
 
-const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, counter, credits }[kind] || (() => {});
+// ---------- alerts ----------
+const glyphs = { subscriber:'follow', follow:'follow', sub:'sub', resub:'sub', member:'sub', milestone:'sub', gift:'gift', raid:'raid', reward:'reward' };
+let alertAt, onAir = true;
+// OBS says when this source is on stream. An alert nobody can see makes no sound.
+addEventListener('obsSourceActiveChanged', e => { onAir = e.detail?.active !== false; });
+function alert() {
+  const o = settings().alert;
+  const a = preview ? { shownAt:1, item:{ key:'s', kind:'event', type:'resub', source:'Twitch', author:'NoahPlays', count:8, text:'¡Ocho meses ya! Kappa' } } : state.live.alert;
+  const m = a?.item;
+  // The hidden chat includes what people write in here.
+  const words = m && o.text && !state.live.chatHidden ? m.text : '';
+  const p = present(m ? m.key + '/' + a.shownAt + !!words : null, box => {
+    const flag = element('div', '', 'flag'), body = element('div', '', 'words');
+    flag.append(icon(glyphs[m.type] || 'support'));
+    const head = element('header');
+    head.append(icon(m.source), element('bdi', m.author || t('someone'), 'name'));
+    const what = l => { setLanguage(l); return m.others ? t(m.others === 1 ? 'ev.others.1' : 'ev.others', { n:m.others }) : t(eventKey(m), { n:m.count ?? '?', amount:m.amount, label:m.label }); };
+    body.append(head);
+    line(body, both(what('es'), what('en')), 'what');
+    if (words) { const said = fillRow(element('p'), m, { map:maps[m.source], overlay:true }).querySelector('.body'); body.append(said); }
+    box.append(flag, body);
+  }, 'alert-card');
+  const loaded = alertAt === undefined;
+  if (!m) { alertAt = null; return; }
+  // Loading this page in the middle of an alert shows it, but doesn't ring again.
+  if (alertAt !== a.shownAt) { alertAt = a.shownAt; if (!preview && !loaded && p && onAir) play(o.sound, o.volume); }
+}
+const eventKey = m => m.type === 'gift' && m.count === 1 ? 'ev.gift.1' : m.type === 'resub' && !m.count ? 'ev.sub' : 'ev.' + m.type;
+
+// ---------- goals ----------
+const goalNames = { follow:['Seguidores', 'Followers'], sub:['Subs', 'Subs'], custom:['Meta', 'Goal'] };
+const amounts = n => String(n).replace(/\B(?=(\d{3})+$)/g, '.');
+function goal() {
+  const all = settings().goal;
+  const list = Object.keys(goalNames).filter(k => all[k].show).map(k => ({ id:k, ...all[k], name:all[k].name || (goalNames[k][0] === goalNames[k][1] ? goalNames[k][0] : both(...goalNames[k])) }));
+  if (preview) for (const g of list) g.value ||= Math.round(g.target * .68);
+  const p = present(list.length ? JSON.stringify(list.map(g => [g.id, g.name, g.target])) : null, box => {
+    for (const g of list) {
+      const one = element('div', '', 'goal-row'), head = element('header');
+      line(head, g.name, 'goal-name');
+      head.append(element('b'), element('small', '/ ' + amounts(g.target)));
+      const bar = element('div', '', 'bar');
+      bar.append(element('i'));
+      one.append(head, bar);
+      box.append(one);
+    }
+  }, 'goals');
+  if (p) p.querySelectorAll('.goal-row').forEach((row, i) => {
+    const g = list[i], b = row.querySelector('b'), value = amounts(g.value), reached = g.value >= g.target;
+    row.querySelector('i').style.transform = 'scaleX(' + Math.min(1, g.value / g.target) + ')';
+    if (b.textContent !== value) {
+      const first = !b.textContent;
+      b.textContent = value;
+      if (!first) { b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); }
+      row.classList.toggle('reached', reached);
+      // Only the moment it is reached, not every time this page loads.
+      if (!first && reached && !row.dataset.done) row.classList.add('cheer');
+      row.dataset.done = reached ? '1' : '';
+    }
+  });
+}
+
+// ---------- latest names ----------
+const latestNames = { follow:['Último follow', 'Latest follow'], sub:['Última sub', 'Latest sub'], support:['Último apoyo', 'Latest support'], raid:['Último raid', 'Latest raid'] };
+const latestSample = { follow:{ author:'lucia_vt', source:'Kick' }, sub:{ author:'alan_92', source:'Twitch' }, support:{ author:'Clara', source:'YouTube', type:'superchat', amount:'ARS 2.500' }, raid:{ author:'AnaPlays', source:'Twitch', type:'raid', count:24 } };
+function latest() {
+  const o = settings().latest;
+  let list = Object.keys(latestNames).filter(k => o[k] && (state.settings.latest[k] || preview)).map(k => ({ id:k, ...(state.settings.latest[k] || latestSample[k]) }));
+  if (o.layout === 'turns' && list.length) list = [list[Math.floor(Date.now() / 8000) % list.length]];
+  const extra = l => l.type === 'raid' && l.count ? '+' + l.count : l.type === 'cheer' ? l.count + ' bits' : l.type === 'kicks' ? l.count + ' Kicks' : l.amount || '';
+  present(list.length ? o.layout + JSON.stringify(list) : null, box => {
+    for (const l of list) {
+      const one = element('div', '', 'last'), who = element('div', '', 'person');
+      line(one, both(...latestNames[l.id]), 'kicker');
+      who.append(icon(l.source), element('bdi', l.author));
+      if (extra(l)) who.append(element('small', extra(l)));
+      one.append(who);
+      box.append(one);
+    }
+  }, 'strip strip-' + o.layout);
+}
+
+// ---------- viewers ----------
+function viewers() {
+  const all = preview ? { Twitch:48, Kick:12, YouTube:7 } : Object.fromEntries(Object.entries(state.live.platforms)
+    .filter(([, p]) => p.viewers != null && p.live !== false && Date.now() - p.viewersAt < 600000).map(([k, p]) => [k, p.viewers]));
+  const names = Object.keys(all), each = settings().viewers.each && names.length > 1;
+  const p = present(names.length ? each + names.join() : null, box => {
+    const total = element('div', '', 'total');
+    total.append(element('i', '', 'dot'), element('b'));
+    box.append(total);
+    if (each) for (const n of names) { const one = element('div', '', 'each'); one.append(icon(n), element('span', '', 'num')); box.append(one); }
+  });
+  if (!p) return;
+  p.querySelector('b').textContent = amounts(names.reduce((n, k) => n + all[k], 0));
+  if (each) p.querySelectorAll('.each .num').forEach((e, i) => { e.textContent = amounts(all[names[i]]); });
+}
+
+// ---------- where else to find the channel ----------
+function links() {
+  const o = settings().links;
+  let list = o.list.filter(l => l.text);
+  if (preview && !list.length) list = [{ kind:'Discord', text:'discord.gg/tuserver' }, { kind:'Instagram', text:'@tunombre' }, { kind:'YouTube', text:'/tucanal' }];
+  if (o.layout === 'turns' && list.length) {
+    // From the clock, so every scene shows the same one.
+    const lap = list.length * o.seconds + (preview ? 0 : o.rest), at = Math.floor(Date.now() / 1000) % lap;
+    list = list.slice(Math.floor(at / o.seconds)).slice(0, 1);
+  }
+  present(list.length ? o.layout + JSON.stringify(list) : null, box => {
+    for (const l of list) { const one = element('div', '', 'link'); if (l.kind !== 'Text') one.append(icon(l.kind)); one.append(element('bdi', l.text)); box.append(one); }
+  }, 'links-' + o.layout);
+}
+
+// ---------- camera ----------
+let cameraKey;
+function camera() {
+  const o = settings().camera, key = JSON.stringify(o);
+  if (key === cameraKey) return;
+  cameraKey = key;
+  const box = element('div', '', 'cam cam-' + o.shape);
+  box.append(element('div', '', 'ring'));
+  if (o.name || o.line || preview) {
+    const plate = element('div', '', 'panel plate');
+    line(plate, o.name || (o.line ? '' : 'Kosmik'), 'plate-name');
+    if (o.line) line(plate, o.line, 'plate-line');
+    if (!o.name && o.line) plate.firstChild.remove();
+    box.append(plate);
+  }
+  stage.replaceChildren(box);
+}
+
+// ---------- emotes ----------
+const flying = new Set(), recent = [];
+let nextSample = 0;
+function fly(content) {
+  const o = settings().emotes;
+  if (flying.size >= o.limit) return;
+  const e = element('div', '', 'fly');
+  e.append(content);
+  e.style.fontSize = o.size * (.75 + Math.random() * .5) + 'px';
+  const still = document.documentElement.dataset.motion === 'off';
+  const x = Math.random() * .86, up = stage.clientHeight, sway = (Math.random() - .5) * up * .18, turn = (Math.random() - .5) * 30;
+  e.style.left = x * 100 + '%';
+  if (still) e.style.bottom = Math.random() * 80 + '%';
+  stage.append(e);
+  flying.add(e);
+  e.animate(still ? [{ opacity:0 }, { opacity:1, offset:.1 }, { opacity:1, offset:.85 }, { opacity:0 }] : [
+    { transform:'translate(0, 100%) scale(.4)', opacity:0 }, { transform:`translate(${sway * .3}px, ${-up * .1}px) scale(1.08)`, opacity:1, offset:.12 },
+    { transform:`translate(${-sway * .5}px, ${-up * .5}px) rotate(${turn}deg)`, opacity:1, offset:.6 }, { transform:`translate(${sway}px, ${-up * .96}px) rotate(${-turn}deg)`, opacity:0 }
+  ], { duration:still ? 3000 : 4500 + Math.random() * 2500, easing:'linear' }).finished.finally(() => { flying.delete(e); e.remove(); });
+}
+function flyFrom(m) {
+  if (m.kind !== 'chat' || m.test || m.removed || m.vote || state.live.chatHidden || !visible(m, options()) || Date.now() - m.at > 5000) return;
+  const row = fillRow(element('p'), m, { map:maps[m.source], overlay:true });
+  const found = [...row.querySelectorAll('.body .emote')].map(node => ({ name:node.querySelector('img')?.src, node }));
+  for (const [face] of m.text.matchAll(/(?:\p{Emoji_Presentation}|\p{Extended_Pictographic}\ufe0f)(?:\u200d\p{Extended_Pictographic}|\p{Emoji_Modifier}|\ufe0f)*/gu)) found.push({ name:face, node:document.createTextNode(face) });
+  if (settings().emotes.when === 'all') { for (const f of found.slice(0, 6)) fly(f.node); return; }
+  // Together: three people with the same one within ten seconds set off a wave.
+  const now = Date.now(), who = m.source + '/' + (m.userId || m.author);
+  while (recent.length && now - recent[0].at > 10000) recent.shift();
+  for (const f of new Map(found.map(f => [f.name, f])).values()) {
+    recent.push({ at:now, who, name:f.name });
+    if (new Set(recent.filter(r => r.name === f.name).map(r => r.who)).size < 3) continue;
+    for (let i = 0; i < 10; i++) setTimeout(() => fly(f.node.cloneNode(true)), i * 130);
+    for (let i = recent.length; i--;) if (recent[i].name === f.name) recent.splice(i, 1);
+  }
+}
+function emotes() {
+  if (preview && Date.now() > nextSample) { nextSample = Date.now() + 500; fly(document.createTextNode(['🎮', '💜', '😂', '🔥', '🐸', '👏'][Math.floor(Math.random() * 6)])); }
+}
+
+const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
 
 // ---------- appearance ----------
 const fonts = {
   segoe:['"Segoe UI Variable Text","Segoe UI",sans-serif'], bahnschrift:['Bahnschrift,"Segoe UI",sans-serif', '"Bahnschrift SemiCondensed",Bahnschrift,sans-serif'],
-  consolas:['Consolas,monospace'], georgia:['Georgia,serif']
+  consolas:['Consolas,monospace'], georgia:['Georgia,serif'], trebuchet:['"Trebuchet MS","Segoe UI",sans-serif'], cambria:['Cambria,Georgia,serif', 'Constantia,Cambria,serif'], impact:['"Segoe UI",sans-serif', 'Impact,"Segoe UI",sans-serif']
 };
 const names = ['panel', 'text', 'muted', 'accent', 'track', 'fill', 'twitch', 'kick', 'youtube'];
-const looks = ['studio', 'daylight', 'pixel', 'print', 'trackside'];
+const looks = ['studio', 'daylight', 'pixel', 'print', 'trackside', 'bubble', 'blueprint', 'marquee', 'ticket'];
 let lastStyle;
 // The look, then what was chosen for every overlay, then what was chosen for this one.
 function style() {
@@ -362,10 +579,14 @@ function style() {
   const now = getComputedStyle(root);
   const base = Object.fromEntries(names.map(n => [n, now.getPropertyValue('--' + n).trim()]));
   for (const [name, value] of Object.entries(tokens(base, chosen))) root.style.setProperty('--' + name, value);
+  // Words on a block of the accent colour take the panel's colour, never see-through.
+  const back = parse(root.style.getPropertyValue('--panel') || base.panel);
+  root.style.setProperty('--on', css([back[0], back[1], back[2], 1]));
   if (chosen.radius != null) root.style.setProperty('--radius', chosen.radius + 'px');
   if (fonts[chosen.font]) { root.style.setProperty('--font', fonts[chosen.font][0]); root.style.setProperty('--label', fonts[chosen.font].at(-1)); }
   root.dataset.frame = chosen.frame || '';
   root.dataset.motion = chosen.motion || '';
+  root.dataset.side = mine.align || 'left';
   root.style.zoom = (mine.scale || 100) / 100;
   root.style.setProperty('--side', { left:'flex-start', center:'center', right:'flex-end' }[mine.align]);
 }
@@ -380,6 +601,8 @@ function apply(what) {
   } else draw();
 }
 const state = connect({
+  // The Live page only talks about alerts when a source shows them.
+  query:kind === 'alert' && !preview ? '?show=alert' : '',
   change(what, s, detail) {
     if (what === 'hello' || what === 'live') {
       const examples = params.has('preview') || !!s.live.samples;
@@ -397,7 +620,7 @@ const state = connect({
     const at = s.items.findIndex(i => i.key === m.key);
     if (at < 0) s.items.push(m); else s.items[at] = m;
     if (s.items.length > 100) s.items.shift();
-    if (!preview) receive(m);
+    if (!preview) { receive(m); if (kind === 'emotes') flyFrom(m); }
   },
   remove(keys, why, s) {
     for (const m of s.items) if (keys.includes(m.key)) m.removed = why;

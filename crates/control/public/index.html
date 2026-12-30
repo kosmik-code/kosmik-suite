@@ -38,6 +38,7 @@
     <div class="tools">
       <button id="moment" data-t="tool.moment"></button>
       <button id="hideChat"></button>
+      <button id="pauseAlerts" hidden></button>
       <button class="tab" data-panel="poll" data-t="tool.poll"></button>
       <button class="tab" data-panel="timer" data-t="tool.clock"></button>
       <button class="tab" id="more" data-t="tool.more"></button>
@@ -46,6 +47,7 @@
       <section class="panel closed extra" id="panel-counter">
         <h3><button type="button" class="fold" data-panel="counter" data-t="ov.counter"></button></h3>
         <div class="body">
+          <div id="goals"></div>
           <div id="counters"></div>
           <div class="row"><button id="counterAdd" class="small" data-t="counter.add"></button></div>
         </div>

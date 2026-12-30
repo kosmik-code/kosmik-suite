@@ -106,6 +106,13 @@ fn place(key: &str, size: [u64; 2], canvas: (f64, f64)) -> Value {
         "timer" => (0.5, 0.3),
         "title" => (0.0, 1.0),
         "uptime" => (0.0, 0.0),
+        "alert" => (0.5, 0.12),
+        "goal" => (0.5, 1.0),
+        "latest" => (0.0, 0.7),
+        "viewers" => (1.0, 0.12),
+        "links" => (0.0, 0.88),
+        "camera" => (1.0, 0.75),
+        "emotes" => (0.0, 1.0),
         _ => (0.5, 0.5),
     };
     let (w, h) = (size[0] as f64, size[1] as f64);

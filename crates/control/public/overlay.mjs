@@ -576,13 +576,13 @@ function level(root) {
     root.style.setProperty('--low-' + id, ((m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 400 - cap / 2).toFixed(3));
   }
 }
-// The look, then what was chosen for every overlay, then what was chosen for this one.
+// Its look, then what was chosen for every overlay, then what was chosen for this one.
 function style() {
   const o = settings(), mine = o.own[kind] || {}, root = document.documentElement;
   const pick = k => mine[k] === '' || mine[k] == null ? o.style[k] : mine[k];
   const chosen = Object.fromEntries(['accent', 'panel', 'opacity', 'radius', 'font', 'frame', 'motion'].map(k => [k, pick(k)]));
   if (kind === 'song' && o.song.tint && tint) chosen.accent = tint;
-  const look = looks.includes(params.get('look')) ? params.get('look') : o.look;
+  const look = looks.includes(params.get('look')) ? params.get('look') : mine.look;
   const key = JSON.stringify([look, chosen, mine.scale, mine.align]);
   if (key === lastStyle) return;
   lastStyle = key;

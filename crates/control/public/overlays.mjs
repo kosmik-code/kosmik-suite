@@ -126,6 +126,21 @@ export function mountOverlays(state) {
     painters.push(() => { all.hidden = spoken.every(k => at('own.' + k + '.lang') === at('own.' + kind + '.lang')); });
     return [choice(t('ov.lang'), 'own.' + kind + '.lang', [['both', t('ov.lang.both')], ['es', 'Español'], ['en', 'English']]), all];
   }
+  // So does its look: a pixel chat can sit next to a bubble now playing.
+  function lookOf() {
+    const box = element('section'), swatches = element('div', '', 'looks');
+    for (const [id, name, panel, ink, accent, font] of looks) {
+      const b = button('', () => put('own.' + kind + '.look', id), 'look'), i = element('i', 'Aa');
+      i.style.cssText = '--p:' + panel + ';--x:' + ink + ';--a:' + accent + ';--f:' + font;
+      b.append(i, name);
+      painters.push(() => b.setAttribute('aria-pressed', String(at('own.' + kind + '.look') === id)));
+      swatches.append(b);
+    }
+    const all = button(t('ov.look.all'), () => save({ overlays:{ own:Object.fromEntries(kinds.map(k => [k, { look:at('own.' + kind + '.look') }])) } }), 'link');
+    painters.push(() => { all.hidden = kinds.every(k => at('own.' + k + '.look') === at('own.' + kind + '.look')); });
+    box.append(element('h3', t('ov.look')), swatches, all);
+    return box;
+  }
   const layouts = (path, ...names) => choice(t('song.layout'), path, names.map(n => [n, t('layout.' + n)]));
   // Where else to find the channel: a kind, the text and a way to take it out again.
   function linkRows() {
@@ -235,7 +250,7 @@ export function mountOverlays(state) {
       painters.push(() => { const v = get(key); auto.hidden = unset(v); line.classList.toggle('auto', unset(v)); show(v); });
       return line;
     }
-    const lookNow = () => looks.find(l => l[0] === all().look) || looks[0];
+    const lookNow = () => looks.find(l => l[0] === at('own.' + kind + '.look')) || looks[0];
     function color(key, index) {
       const i = element('input');
       i.type = 'color';
@@ -321,17 +336,6 @@ export function mountOverlays(state) {
   }
   function build() {
     painters = [];
-    const globals = element('div', '', 'globals');
-    const swatches = element('div', '', 'looks');
-    for (const [id, name, panel, ink, accent, font] of looks) {
-      const b = button('', () => put('look', id), 'look'), i = element('i', 'Aa');
-      i.style.cssText = '--p:' + panel + ';--x:' + ink + ';--a:' + accent + ';--f:' + font;
-      b.append(i, name);
-      painters.push(() => b.setAttribute('aria-pressed', String(all().look === id)));
-      swatches.append(b);
-    }
-    globals.append(swatches);
-
     const rail = element('nav', '', 'rail');
     rail.setAttribute('aria-label', t('tab.overlays'));
     const picker = element('select');
@@ -353,13 +357,14 @@ export function mountOverlays(state) {
     pickRow.className = 'rail-pick';
 
     const inspect = element('div', '', 'inspect card');
+    inspect.append(lookOf());
     const mine = own();
     if (spoken.includes(kind)) mine.unshift(...languageOf());
     if (mine.length) { const s = element('section'); s.append(...mine); inspect.append(s); }
     inspect.append(position(), style());
     const studio = element('div', '', 'studio');
     studio.append(rail, pickRow, view(), inspect);
-    root.replaceChildren(globals, studio);
+    root.replaceChildren(studio);
     paint();
     // The preview is a real page with its own connection: only load it while someone looks.
     if (open) loadPreview();

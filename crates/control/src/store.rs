@@ -50,7 +50,7 @@ fn color(v: &Value) -> Value {
     let s = v.as_str().unwrap_or("");
     json!(if s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit()) { s } else { "" })
 }
-/// Null or an empty text means "as the level above": an overlay follows the general style, that one the look.
+/// Null or an empty text means "as the level above": an overlay follows the general style, that one its look.
 fn style(v: &Value) -> Value {
     let size = |k: &str, min, max| if v[k].is_number() { number(&v[k], min, max, min) } else { Value::Null };
     json!({
@@ -60,6 +60,8 @@ fn style(v: &Value) -> Value {
         "motion": choice(&v["motion"], &["", "off", "fade", "slide", "pop"])
     })
 }
+
+const LOOKS: [&str; 9] = ["studio", "daylight", "pixel", "print", "trackside", "bubble", "blueprint", "marquee", "ticket"];
 
 pub fn clean(v: &Value) -> Value {
     let mut presets = Map::new();
@@ -94,6 +96,9 @@ pub fn clean(v: &Value) -> Value {
         // Up to 0.2.0 one language was for all of them.
         let lang = if o["lang"].is_null() { &v["overlays"]["lang"] } else { &o["lang"] };
         s["lang"] = choice(lang, &["both", "es", "en"]);
+        // Up to 0.2.2 one look was for all of them.
+        let look = if o["look"].is_null() { &v["overlays"]["look"] } else { &o["look"] };
+        s["look"] = choice(look, &LOOKS);
         own.insert(kind.into(), s);
     }
     let counters: Vec<Value> = o["counters"].as_array().into_iter().flatten().filter(|c| c["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 80)).take(6)
@@ -138,7 +143,6 @@ pub fn clean(v: &Value) -> Value {
         "clip": flag(&v["clip"], true),
         "latest": latest,
         "overlays": {
-            "look": choice(&o["look"], &["studio", "daylight", "pixel", "print", "trackside", "bubble", "blueprint", "marquee", "ticket"]),
             "featured": {
                 "seconds": number(&o["featured"]["seconds"], 0, 120, 12), "layout": choice(&o["featured"]["layout"], &["card", "bar"])
             },
@@ -261,6 +265,10 @@ mod tests {
         assert!(old["overlays"]["lang"].is_null() && old["overlays"]["own"]["poll"]["lang"] == "es" && old["overlays"]["own"]["alert"]["lang"] == "es");
         s.patch(&json!({"overlays":{"own":{"poll":{"lang":"en"}}}})).unwrap();
         assert_eq!((&s.data["overlays"]["own"]["poll"]["lang"], &s.data["overlays"]["own"]["alert"]["lang"]), (&json!("en"), &json!("both")));
+        let old = clean(&json!({"overlays":{"look":"pixel","own":{"song":{"look":"bubble"}}}}));
+        assert!(old["overlays"]["look"].is_null() && old["overlays"]["own"]["song"]["look"] == "bubble" && old["overlays"]["own"]["chat"]["look"] == "pixel");
+        s.patch(&json!({"overlays":{"own":{"song":{"look":"ticket"}}}})).unwrap();
+        assert_eq!((&s.data["overlays"]["own"]["song"]["look"], &s.data["overlays"]["own"]["chat"]["look"]), (&json!("ticket"), &json!("studio")));
         s.patch(&json!({"presets":{"a":null}})).unwrap();
         assert!(s.data["presets"].get("a").is_none() && s.data["presets"].get("b").is_some());
         std::fs::write(dir.join("control.json"), "{oops").unwrap();

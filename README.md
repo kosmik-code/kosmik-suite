@@ -63,7 +63,7 @@ Each of the 18 overlays is a separate transparent browser source. Changes in the
 | Stream | Topic, Counters, Countdown, Stream title, Time live, Viewers, Links |
 | Screens | Starting, break and ending · Credits · Camera frame |
 
-Choose one of nine styles for all overlays or customize each one. Adjust colors, type, opacity and animation, and pick English, Spanish or both for each one. You can delay chat to give moderators time to act, or show only one platform. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
+Choose one of nine styles for each overlay, or use the same one everywhere. Adjust colors, type, opacity and animation, and pick English, Spanish or both for each one. You can delay chat to give moderators time to act, or show only one platform. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
 
 ![Side-by-side overlay previews show how different styles change the colors, lettering and frames.](docs/styles.png)
 

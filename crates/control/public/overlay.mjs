@@ -1,5 +1,6 @@
 // Everything here ends up on stream: no controls, no errors, no status. Nothing to show means empty.
 import { connect } from './client.mjs';
+import { day, time, turn } from './clock.mjs';
 import { css, parse, tokens, vivid } from './color.mjs';
 import { catalog } from './emotes.mjs';
 import { fillRow, visible } from './feed.mjs';
@@ -215,8 +216,8 @@ function timer() {
   const o = settings().timer;
   const ends = preview ? Date.now() + 299000 : state.live.timers.timer;
   const label = lang() === 'es' ? o.es : lang() === 'en' ? o.en : [o.es, o.en].filter(Boolean).join(' / ');
-  const p = present(ends && ends + 5000 > Date.now() ? 'timer' + label : null, box => { if (label) line(box, label, 'kicker'); line(box, '', 'clock'); });
-  if (p) p.querySelector('.clock').textContent = clock(Math.ceil(Math.max(0, ends - Date.now()) / 1000));
+  const p = present(ends && ends + 5000 > Date.now() ? 'timer' + label : null, box => { if (label) line(box, label, 'kicker'); line(box, '', 'digits'); });
+  if (p) p.querySelector('.digits').textContent = clock(Math.ceil(Math.max(0, ends - Date.now()) / 1000));
 }
 let titleKey, titleSince = 0;
 function title() {
@@ -233,8 +234,8 @@ function title() {
 function uptime() {
   const since = preview ? Date.now() - 5025000 : state.live.startedAt;
   const label = settings().uptime.label;
-  const p = present(since ? 'uptime' + label + lang() : null, box => { if (label) line(box, both('En vivo', 'Live'), 'kicker'); line(box, '', 'clock'); });
-  if (p) p.querySelector('.clock').textContent = clock((Date.now() - since) / 1000);
+  const p = present(since ? 'uptime' + label + lang() : null, box => { if (label) line(box, both('En vivo', 'Live'), 'kicker'); line(box, '', 'digits'); });
+  if (p) p.querySelector('.digits').textContent = clock((Date.now() - since) / 1000);
 }
 function counter() {
   let list = settings().counters.filter(c => c.show);
@@ -483,18 +484,54 @@ function viewers() {
 }
 
 // ---------- where else to find the channel ----------
+function linkList() {
+  const list = settings().links.list.filter(l => l.text);
+  return preview && !list.length ? [{ kind:'Discord', text:'discord.gg/tuserver' }, { kind:'Instagram', text:'@tunombre' }, { kind:'YouTube', text:'/tucanal' }] : list;
+}
+function linkRow(l) {
+  const one = element('div', '', 'link');
+  if (l.kind !== 'Text') one.append(icon(l.kind));
+  one.append(element('bdi', l.text));
+  return one;
+}
 function links() {
   const o = settings().links;
-  let list = o.list.filter(l => l.text);
-  if (preview && !list.length) list = [{ kind:'Discord', text:'discord.gg/tuserver' }, { kind:'Instagram', text:'@tunombre' }, { kind:'YouTube', text:'/tucanal' }];
+  let list = linkList();
   if (o.layout === 'turns' && list.length) {
     // From the clock, so every scene shows the same one.
     const lap = list.length * o.seconds + (preview ? 0 : o.rest), at = Math.floor(Date.now() / 1000) % lap;
     list = list.slice(Math.floor(at / o.seconds)).slice(0, 1);
   }
   present(list.length ? o.layout + JSON.stringify(list) : null, box => {
-    for (const l of list) { const one = element('div', '', 'link'); if (l.kind !== 'Text') one.append(icon(l.kind)); one.append(element('bdi', l.text)); box.append(one); }
+    for (const l of list) box.append(linkRow(l));
   }, 'links-' + o.layout);
+}
+
+// ---------- the time, alone or with the links ----------
+function timeOfDay() {
+  const o = settings().clock, now = new Date(), list = o.layout === 'alone' ? [] : linkList();
+  const layout = list.length ? o.layout : 'alone';
+  // Everything that takes turns stays in the same spot, so the panel keeps its size.
+  const p = present(JSON.stringify([layout, o.label, o.date, o.hours, list]), box => {
+    const face = element('div', '', 'face'), digits = element('div', '', 'digits');
+    if (o.label) line(face, o.label, 'kicker');
+    digits.append(element('span'), element('small'));
+    face.append(digits);
+    if (o.date) line(face, '', 'date');
+    const turns = layout === 'beside' ? element('div', '', 'turns') : box;
+    box.append(face);
+    turns.append(...list.map(linkRow));
+    if (turns !== box) box.append(turns);
+  }, 'clock-' + layout);
+  const put = (e, text) => { if (e && e.textContent !== text) e.textContent = text; };
+  const [text, half] = time(now, o);
+  put(p.querySelector('.digits span'), text);
+  put(p.querySelector('.digits small'), half);
+  put(p.querySelector('.date'), o.date ? day(now, lang()) : '');
+  if (layout === 'alone') return;
+  const on = turn(now.getTime(), list.length, settings().links.seconds, layout === 'beside' ? 0 : preview ? Math.min(5, o.every) : o.every);
+  p.querySelector('.face').classList.toggle('on', layout === 'beside' || on < 0);
+  p.querySelectorAll('.link').forEach((e, i) => e.classList.toggle('on', i === on));
 }
 
 // ---------- camera ----------
@@ -555,7 +592,7 @@ function emotes() {
   if (preview && Date.now() > nextSample) { nextSample = Date.now() + 500; fly(document.createTextNode(['🎮', '💜', '😂', '🔥', '🐸', '👏'][Math.floor(Math.random() * 6)])); }
 }
 
-const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
+const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, clock:timeOfDay, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
 
 // ---------- appearance ----------
 const fonts = {

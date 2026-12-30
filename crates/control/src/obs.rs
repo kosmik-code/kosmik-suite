@@ -106,6 +106,7 @@ fn place(key: &str, size: [u64; 2], canvas: (f64, f64)) -> Value {
         "timer" => (0.5, 0.3),
         "title" => (0.0, 1.0),
         "uptime" => (0.0, 0.0),
+        "clock" => (0.0, 0.12),
         "alert" => (0.5, 0.12),
         "goal" => (0.5, 1.0),
         "latest" => (0.0, 0.7),

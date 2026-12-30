@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 pub const PLATFORMS: [&str; 3] = ["Twitch", "Kick", "YouTube"];
 pub const SCREENS: [&str; 3] = ["starting", "brb", "ending"];
-pub const OVERLAYS: [&str; 18] = [
+pub const OVERLAYS: [&str; 19] = [
     "chat", "featured", "poll", "song", "topic", "timer", "title", "uptime", "counter", "screen", "credits",
-    "alert", "goal", "latest", "viewers", "links", "camera", "emotes",
+    "alert", "goal", "latest", "viewers", "links", "camera", "emotes", "clock",
 ];
 pub const GOALS: [&str; 3] = ["follow", "sub", "custom"];
 pub const LATEST: [&str; 4] = ["follow", "sub", "support", "raid"];
@@ -162,6 +162,11 @@ pub fn clean(v: &Value) -> Value {
             "timer": { "es": text(&o["timer"]["es"], 60, ""), "en": text(&o["timer"]["en"], 60, "") },
             "title": { "seconds": number(&o["title"]["seconds"], 0, 120, 12) },
             "uptime": { "label": flag(&o["uptime"]["label"], true) },
+            "clock": {
+                "layout": choice(&o["clock"]["layout"], &["alone", "beside", "turns"]), "hours": choice(&o["clock"]["hours"], &["24", "12"]),
+                "seconds": flag(&o["clock"]["seconds"], false), "date": flag(&o["clock"]["date"], false),
+                "label": text(&o["clock"]["label"], 40, ""), "every": number(&o["clock"]["every"], 3, 600, 20)
+            },
             "counters": counters,
             "goal": goals,
             "alert": {
@@ -269,6 +274,8 @@ mod tests {
         assert!(old["overlays"]["look"].is_null() && old["overlays"]["own"]["song"]["look"] == "bubble" && old["overlays"]["own"]["chat"]["look"] == "pixel");
         s.patch(&json!({"overlays":{"own":{"song":{"look":"ticket"}}}})).unwrap();
         assert_eq!((&s.data["overlays"]["own"]["song"]["look"], &s.data["overlays"]["own"]["chat"]["look"]), (&json!("ticket"), &json!("studio")));
+        s.patch(&json!({"overlays":{"clock":{"layout":"turns","hours":"13","every":1}}})).unwrap();
+        assert_eq!(s.data["overlays"]["clock"], json!({ "layout": "turns", "hours": "24", "seconds": false, "date": false, "label": "", "every": 3 }));
         s.patch(&json!({"presets":{"a":null}})).unwrap();
         assert!(s.data["presets"].get("a").is_none() && s.data["presets"].get("b").is_some());
         std::fs::write(dir.join("control.json"), "{oops").unwrap();

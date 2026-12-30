@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-control"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-layouts"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2063,7 +2063,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-stagehand"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "futures-util",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-suite"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "include_dir",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "kosmik-voice"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "axum",
  "base64 0.22.1",

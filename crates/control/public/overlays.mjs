@@ -6,12 +6,12 @@ import { play, sounds } from './sound.mjs';
 import { button, byId, copy, element, toast } from './ui.mjs';
 
 const groups = [['chat', ['chat', 'featured', 'poll', 'emotes']], ['support', ['alert', 'goal', 'latest']], ['music', ['song']],
-  ['stream', ['topic', 'counter', 'timer', 'title', 'uptime', 'viewers', 'links']], ['screens', ['screen', 'credits', 'camera']]];
+  ['stream', ['topic', 'counter', 'timer', 'title', 'uptime', 'clock', 'viewers', 'links']], ['screens', ['screen', 'credits', 'camera']]];
 const kinds = groups.flatMap(g => g[1]);
 const songs = { card:[540, 152], compact:[440, 104], cover:[320, 440] };
 const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900], alert:[800, 240], emotes:[900, 700] };
 // The ones with words of their own. The rest only show names, numbers or what you typed.
-const spoken = ['chat', 'featured', 'poll', 'alert', 'goal', 'latest', 'topic', 'timer', 'uptime', 'screen', 'credits'];
+const spoken = ['chat', 'featured', 'poll', 'alert', 'goal', 'latest', 'topic', 'timer', 'uptime', 'clock', 'screen', 'credits'];
 const cameras = { wide:[640, 376], classic:[560, 431], square:[440, 444], tall:[370, 640], round:[440, 444] };
 // Layouts that need another size than the usual one.
 const special = {
@@ -26,6 +26,7 @@ const special = {
   latest:o => o.latest.layout === 'turns' ? [440, 110] : [80 + 320 * Math.max(1, ['follow', 'sub', 'support', 'raid'].filter(l => o.latest[l]).length), 110],
   viewers:o => [o.viewers.each ? 560 : 260, 90],
   links:o => [560, o.links.layout === 'turns' ? 100 : 56 + 46 * (o.links.list.filter(l => l.text).length || 3)],
+  clock:o => [{ alone:460, beside:900, turns:600 }[o.clock.layout], 122 + (o.clock.label ? 36 : 0) + (o.clock.date ? 36 : 0)],
   camera:o => cameras[o.camera.shape]
 };
 const looks = [['studio', 'Studio', '#131319', '#ecebf2', '#f3b562', 'Bahnschrift'], ['daylight', 'Daylight', '#fafafc', '#1c1a24', '#95540a', 'Bahnschrift'], ['pixel', 'Pixel', '#24223f', '#f3e9d2', '#ffcf8b', 'Consolas'],
@@ -240,6 +241,13 @@ export function mountOverlays(state) {
     if (kind === 'timer') return [text(t('timer.es'), 'timer.es', 60, 'Próxima partida'), text(t('timer.en'), 'timer.en', 60, 'Next game')];
     if (kind === 'title') return [number(t('title.seconds'), 'title.seconds', 0, 120, t('title.seconds.hint'))];
     if (kind === 'uptime') return [check(t('uptime.label'), 'uptime.label')];
+    if (kind === 'clock') {
+      const shared = element('div', '', 'link-list'), every = number(t('clock.every'), 'clock.every', 3, 600);
+      shared.append(element('p', t('clock.links.hint'), 'hint'), linkRows(), every, number(t('links.seconds'), 'links.seconds', 3, 120));
+      painters.push(() => { shared.hidden = at('clock.layout') === 'alone'; every.hidden = at('clock.layout') !== 'turns'; });
+      return [choice(t('clock.links'), 'clock.layout', ['alone', 'beside', 'turns'].map(l => [l, t('clock.' + l)])), shared,
+        choice(t('clock.hours'), 'clock.hours', [['24', '21:30'], ['12', '9:30 PM']]), check(t('clock.seconds'), 'clock.seconds'), check(t('clock.date'), 'clock.date'), text(t('clock.label'), 'clock.label', 40)];
+    }
     if (kind === 'screen') {
       const p = 'screens.' + screen + '.';
       return [segment(['starting', 'brb', 'ending'].map(s => [s, t('screen.' + s)]), () => screen, s => { screen = s; build(); }),

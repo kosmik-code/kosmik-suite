@@ -60,7 +60,7 @@
   --deco:var(--dot) 0 0/var(--bulb) var(--bulb) round no-repeat, var(--dot) 0 100%/var(--bulb) var(--bulb) round no-repeat, var(--dot) 0 0/var(--bulb) var(--bulb) no-repeat round, var(--dot) 100% 0/var(--bulb) var(--bulb) no-repeat round;
   --line-deco:var(--dot) 0 0/.62em .62em no-repeat round;
 }
-[data-look=marquee]:is([data-kind=song], [data-kind=topic], [data-kind=timer], [data-kind=title], [data-kind=uptime], [data-kind=counter], [data-kind=goal], [data-kind=latest], [data-kind=viewers], [data-kind=links]) { --bulb:12px; }
+[data-look=marquee]:is([data-kind=song], [data-kind=topic], [data-kind=timer], [data-kind=title], [data-kind=uptime], [data-kind=clock], [data-kind=counter], [data-kind=goal], [data-kind=latest], [data-kind=viewers], [data-kind=links]) { --bulb:12px; }
 [data-look=marquee]:is([data-kind=screen], [data-kind=credits]) { --bulb:22px; }
 [data-look=marquee][data-kind=camera] { --bulb:18px; }
 /* Admission ticket: a stub with a perforated edge and two bites taken out. */
@@ -105,8 +105,8 @@ body { font-variant-numeric:lining-nums; color:var(--text); text-shadow:var(--ha
 .emote img:not(:first-child) { position:absolute; }
 /* Capitals in the middle of their line, whatever the font (overlay.mjs measures it). Rows that mix sizes share a
    baseline and move together, by the size of their biggest text: --em. */
-:is(.kicker, .headline, .second, .left, .title-text, .clock, .poll-card h1, .option b, .option .percent, .count b, .words > .title, .goal-name, .goal-row b, .goal-row small, .total b, .num, .link bdi, .plate-name), body:not(.chat) .name { translate:0 calc(var(--low-l) * -1 * var(--em, 1em)); }
-:is(.topic-text, .option .text, .poll-card footer, .artist, .what, .person bdi, .person small, .plate-line), .screen .line, body:not(.chat) .body { translate:0 calc(var(--low-f) * -1 * var(--em, 1em)); }
+:is(.kicker, .headline, .second, .left, .title-text, .digits, .poll-card h1, .option b, .option .percent, .count b, .words > .title, .goal-name, .goal-row b, .goal-row small, .total b, .num, .link bdi, .plate-name), body:not(.chat) .name { translate:0 calc(var(--low-l) * -1 * var(--em, 1em)); }
+:is(.topic-text, .date, .option .text, .poll-card footer, .artist, .what, .person bdi, .person small, .plate-line), .screen .line, body:not(.chat) .body { translate:0 calc(var(--low-f) * -1 * var(--em, 1em)); }
 .chat .what { translate:none; }
 .enter { animation:enter .28s var(--ease) both; }
 .leave { animation:leave .18s ease-in both; }
@@ -211,20 +211,20 @@ body { font-variant-numeric:lining-nums; color:var(--text); text-shadow:var(--ha
 .poll-card footer { font-size:25px; line-height:32px; color:var(--muted); font-variant-numeric:lining-nums tabular-nums; }
 
 /* small panels */
-:is(.song, .topic, .timer, .title, .uptime, .counter, .alert, .goal, .latest, .viewers, .links) #stage { padding:12px; align-items:flex-end; justify-content:var(--side); }
+:is(.song, .topic, .timer, .title, .uptime, .clock, .counter, .alert, .goal, .latest, .viewers, .links) #stage { padding:12px; align-items:flex-end; justify-content:var(--side); }
 .topic .panel, .title .panel, .timer .panel, .uptime .panel { max-width:100%; padding:15px 24px 12px; }
 body:not(.screen):not(.credits) .kicker { font-size:21px; line-height:26px; margin-bottom:3px; }
 [data-look=print] .kicker { letter-spacing:.02em; text-transform:none; font-style:italic; }
 .topic-text { font-size:34px; line-height:46px; font-weight:600; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; text-wrap:balance; }
 .title-text { font:600 36px/46px var(--label); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .title .kicker { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.clock { font:700 64px/68px var(--label); font-variant-numeric:lining-nums tabular-nums; }
+.digits { font:700 64px/68px var(--label); font-variant-numeric:lining-nums tabular-nums; }
 .timer .panel { padding-bottom:9px; }
 .timer .panel, .uptime .panel { text-align:center; }
 .uptime .panel { --em:36px; display:flex; align-items:baseline; gap:14px; padding:10px 20px; }
 .uptime .panel > * { white-space:nowrap; }
 .uptime .kicker { margin:0; }
-.uptime .clock { font-size:36px; line-height:42px; }
+.uptime .digits { font-size:36px; line-height:42px; }
 .counter .panel { display:flex; }
 .count { padding:13px 24px 9px; text-align:center; min-width:112px; }
 .count + .count { border-left:2px solid var(--track); }
@@ -279,7 +279,7 @@ body:not(.screen):not(.credits) .kicker { font-size:21px; line-height:26px; marg
 .song-cover .bar { margin-top:10px; height:4px; }
 
 /* The bulbs need the room the small sources keep around their panel. */
-[data-look=marquee]:not([data-frame=none]) :is(.song, .topic, .timer, .title, .uptime, .counter, .goal, .latest, .viewers, .links) #stage { padding:0; }
+[data-look=marquee]:not([data-frame=none]) :is(.song, .topic, .timer, .title, .uptime, .clock, .counter, .goal, .latest, .viewers, .links) #stage { padding:0; }
 
 [data-look=bubble] :is(.uptime, .count-column) .kicker { align-self:center; }
 [data-look=marquee] .timer .kicker { letter-spacing:.01em; font-size:20px; }
@@ -346,6 +346,26 @@ body.latest .last .kicker { font-size:18px; letter-spacing:.015em; white-space:n
 .link bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .link .mark { font-size:32px; }
 .links-list .link { font-size:28px; line-height:38px; } .links-list .link .mark { font-size:26px; }
+
+/* the time, alone or with the links */
+.clock .panel { max-width:100%; padding:13px 24px 11px; display:grid; align-items:center; white-space:nowrap; }
+.face { display:grid; justify-items:center; min-width:0; }
+.clock .kicker { justify-self:center !important; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+.digits small { font-size:.42em; font-weight:600; color:var(--accent); margin-inline-start:.3em; }
+.digits small:empty { display:none; }
+.date { font-size:22px; line-height:30px; color:var(--muted); }
+.date::first-letter { text-transform:uppercase; }
+.clock .link { font-size:30px; line-height:42px; opacity:0; transition:opacity .3s var(--ease); }
+.clock .link.on, .clock-turns .face.on { opacity:1; }
+[data-motion=off] :is(.link, .face) { transition:none; }
+.clock-beside { grid-template-columns:auto minmax(0, 1fr); gap:22px; }
+.clock-beside .digits { font-size:52px; line-height:58px; }
+.clock-beside .turns { display:grid; align-self:stretch; align-items:center; min-width:0; padding-left:22px; border-left:2px solid var(--track); }
+.turns .link { grid-area:1/1; }
+.clock-turns { grid-template-columns:minmax(0, 1fr); }
+.clock-turns > * { grid-area:1/1; }
+.clock-turns .link { justify-content:center; }
+.clock-turns .face { opacity:0; transition:opacity .3s var(--ease); }
 
 /* camera: a ring with the middle cut out, so OBS shows the camera under it */
 .camera #stage { padding:14px 14px 18px; align-items:center; justify-content:center; }

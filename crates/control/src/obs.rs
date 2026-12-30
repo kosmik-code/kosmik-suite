@@ -1,7 +1,7 @@
 //! "Add to OBS": puts overlays in a scene, over the suite's one connection to OBS.
 
 use crate::hub::Hub;
-use crate::store::{OVERLAYS, PLATFORMS, SCREENS};
+use crate::store::{PLATFORMS, SCREENS, kind_of};
 use kosmik_core::link::ObsLink;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -56,6 +56,30 @@ impl Session {
         }
         Ok(all)
     }
+    async fn canvas(&self) -> Result<(f64, f64), Fail> {
+        let video = self.call("GetVideoSettings", json!({})).await?;
+        Ok((video["baseWidth"].as_f64().unwrap_or(1920.0), video["baseHeight"].as_f64().unwrap_or(1080.0)))
+    }
+    /// Everywhere these sources are, with the scene or group they are in.
+    async fn items(&self, sources: &[&Source]) -> Result<Vec<(String, Value)>, Fail> {
+        let mut found = vec![];
+        let mut places: Vec<(String, bool)> = names(&self.call("GetSceneList", json!({})).await?["scenes"], "sceneName").into_iter().map(|n| (n, false)).collect();
+        let mut at = 0;
+        while let Some((place, group)) = places.get(at).cloned() {
+            at += 1;
+            let list = self.call(if group { "GetGroupSceneItemList" } else { "GetSceneItemList" }, json!({ "sceneName": place })).await?["sceneItems"].take();
+            for i in list.as_array().into_iter().flatten() {
+                let name = i["sourceName"].as_str().unwrap_or("");
+                if i["isGroup"] == true && !places.iter().any(|p| p.0 == name) {
+                    places.push((name.into(), true));
+                }
+                if sources.iter().any(|x| x.name == name) {
+                    found.push((place.clone(), i.clone()));
+                }
+            }
+        }
+        Ok(found)
+    }
     async fn busy(&self) -> Result<bool, Fail> {
         self.0.busy().await.ok_or((409, "obs_closed"))
     }
@@ -71,7 +95,7 @@ fn names(list: &Value, field: &str) -> Vec<String> {
     list.as_array().into_iter().flatten().filter_map(|i| i[field].as_str().map(String::from)).collect()
 }
 
-/// Which overlay an address shows: "song", "chat?platform=Kick", "screen?id=brb". Other options are ignored.
+/// Which overlay an address shows: "song", "song-k3x9", "chat?platform=Kick", "screen?id=brb". Other options are ignored.
 fn key_of(url: &str, port: u16) -> Option<String> {
     let (host, path) = url.strip_prefix("http://")?.split_once('/')?;
     let host = host.to_ascii_lowercase();
@@ -79,13 +103,14 @@ fn key_of(url: &str, port: u16) -> Option<String> {
         return None;
     }
     let (path, query) = path.split('#').next()?.split_once('?').unwrap_or((path, ""));
-    let kind = if path == "overlay" { "chat" } else { path.strip_prefix("overlay/").filter(|k| OVERLAYS.contains(k))? };
+    let id = if path == "overlay" { "chat" } else { path.strip_prefix("overlay/")? };
+    let kind = kind_of(id)?;
     let option = |name: &str, known: &[&'static str]| query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == name)
         .and_then(|p| known.iter().copied().find(|k| *k == p.1));
     Some(match kind {
-        "screen" => format!("screen?id={}", option("id", &SCREENS).unwrap_or("brb")),
-        "chat" => option("platform", &PLATFORMS).map_or("chat".into(), |p| format!("chat?platform={p}")),
-        _ => kind.into(),
+        "screen" => format!("{id}?id={}", option("id", &SCREENS).unwrap_or("brb")),
+        "chat" if id == kind => option("platform", &PLATFORMS).map_or("chat".into(), |p| format!("chat?platform={p}")),
+        _ => id.into(),
     })
 }
 
@@ -94,9 +119,15 @@ fn size(v: &Value) -> Option<[u64; 2]> {
     Some([side(0)?, side(1)?])
 }
 
+/// How much a source has to shrink to fit on the canvas. 1 when it already does.
+fn fit(size: [u64; 2], canvas: (f64, f64)) -> f64 {
+    let margin = canvas.1 * 0.02;
+    1f64.min((canvas.0 - 2.0 * margin) / size[0] as f64).min((canvas.1 - 2.0 * margin) / size[1] as f64)
+}
+
 /// A first spot per overlay, so new ones don't pile up in a corner. Only shrinks what doesn't fit.
 fn place(key: &str, size: [u64; 2], canvas: (f64, f64)) -> Value {
-    let (ax, ay) = match key.split('?').next().unwrap_or("") {
+    let (ax, ay) = match key.split(['?', '-']).next().unwrap_or("") {
         "chat" => (0.0, 0.0),
         "featured" => (0.62, 0.78),
         "poll" => (1.0, 0.33),
@@ -118,7 +149,7 @@ fn place(key: &str, size: [u64; 2], canvas: (f64, f64)) -> Value {
     };
     let (w, h) = (size[0] as f64, size[1] as f64);
     let margin = canvas.1 * 0.02;
-    let k = 1f64.min((canvas.0 - 2.0 * margin) / w).min((canvas.1 - 2.0 * margin) / h);
+    let k = fit(size, canvas);
     let at = |anchor: f64, all: f64, side: f64| (margin + anchor * (all - 2.0 * margin - side * k)).round();
     json!({ "positionX": at(ax, canvas.0, w), "positionY": at(ay, canvas.1, h), "alignment": 5, "scaleX": k, "scaleY": k })
 }
@@ -150,7 +181,7 @@ pub async fn add(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, F
     const INVALID: Fail = (400, "invalid");
     let scene = body["scene"].as_str().filter(|s| !s.is_empty()).ok_or(INVALID)?;
     let mut wanted = vec![];
-    for i in body["items"].as_array().filter(|l| (1..=20).contains(&l.len())).ok_or(INVALID)? {
+    for i in body["items"].as_array().filter(|l| (1..=60).contains(&l.len())).ok_or(INVALID)? {
         let key = i["key"].as_str().ok_or(INVALID)?;
         if key_of(&format!("http://127.0.0.1:{port}/overlay/{key}"), port).as_deref() != Some(key) {
             return Err(INVALID);
@@ -159,8 +190,7 @@ pub async fn add(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, F
         wanted.push((key, name, size(&i["size"]).ok_or(INVALID)?));
     }
     let s = Session::open(obs).await?;
-    let video = s.call("GetVideoSettings", json!({})).await?;
-    let canvas = (video["baseWidth"].as_f64().unwrap_or(1920.0), video["baseHeight"].as_f64().unwrap_or(1080.0));
+    let canvas = s.canvas().await?;
     let mut sources = s.ours(port).await?;
     let mut inside = s.inside(scene).await?;
     let mut taken = names(&s.call("GetInputList", json!({})).await?["inputs"], "inputName");
@@ -203,23 +233,63 @@ pub async fn add(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, F
     Ok(json!({ "ok": true, "added": added, "scene": scene }))
 }
 
-/// Follows a size change made in Control. With "from", a source the user sized by hand stays as it is.
+/// "chat" is also "chat?platform=Kick", but not a copy like "chat-k3x9".
+fn covers(asked: &Value, key: &str) -> bool {
+    asked.as_str().is_some_and(|k| k == key || key.strip_prefix(k).is_some_and(|rest| rest.starts_with('?')))
+}
+
+/// Follows a size change made in Control. A source that was given another size by hand grows and shrinks from that one.
+/// With "reset" it goes back to the usual size, also where its corners were dragged. It keeps its place.
 pub async fn resize(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, Fail> {
     let (from, to) = (size(&body["from"]), size(&body["to"]).ok_or((400, "invalid"))?);
     let s = Session::open(obs).await?;
-    let (mut changed, mut kept) = (0, 0);
-    for x in s.ours(port).await? {
-        if body["key"].as_str().is_some_and(|k| k == x.key || x.key.strip_prefix(k).is_some_and(|rest| rest.starts_with('?')))
-            && x.size != to {
-            if from.is_some_and(|f| f != x.size) {
-                kept += 1;
-                continue;
-            }
-            s.call("SetInputSettings", json!({ "inputName": x.name, "inputSettings": { "width": to[0], "height": to[1] }, "overlay": true })).await?;
+    let mut changed = 0;
+    let all = s.ours(port).await?;
+    let mine: Vec<&Source> = all.iter().filter(|x| covers(&body["key"], &x.key)).collect();
+    for x in &mine {
+        let side = |i: usize| match from {
+            Some(f) if f != x.size => (x.size[i] as f64 * to[i] as f64 / f[i] as f64).round().clamp(16.0, 8192.0) as u64,
+            _ => to[i],
+        };
+        let next = [side(0), side(1)];
+        if next != x.size {
+            s.call("SetInputSettings", json!({ "inputName": x.name, "inputSettings": { "width": next[0], "height": next[1] }, "overlay": true })).await?;
             changed += 1;
         }
     }
-    Ok(json!({ "ok": true, "changed": changed, "kept": kept }))
+    if body["reset"] == true && !mine.is_empty() {
+        let k = fit(to, s.canvas().await?);
+        for (scene, item) in s.items(&mine).await? {
+            s.call("SetSceneItemTransform", json!({ "sceneName": scene, "sceneItemId": item["sceneItemId"],
+                "sceneItemTransform": { "scaleX": k, "scaleY": k, "boundsType": "OBS_BOUNDS_NONE" } })).await?;
+        }
+    }
+    Ok(json!({ "ok": true, "changed": changed }))
+}
+
+/// How big an overlay is in OBS, and whether that is another size than the usual one.
+pub async fn source(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, Fail> {
+    let to = size(&body["to"]).ok_or((400, "invalid"))?;
+    let s = Session::open(obs).await?;
+    let all = s.ours(port).await?;
+    let mine: Vec<&Source> = all.iter().filter(|x| covers(&body["key"], &x.key)).collect();
+    if mine.is_empty() {
+        return Ok(json!({ "found": false }));
+    }
+    let k = fit(to, s.canvas().await?);
+    let scales: Vec<[f64; 2]> = s.items(&mine).await?.iter().map(|(_, i)| {
+        let t = &i["sceneItemTransform"];
+        let bounds = t["boundsType"].as_str().is_some_and(|b| b != "OBS_BOUNDS_NONE");
+        ["X", "Y"].map(|a| {
+            // Inside a bounding box the scale says nothing, what it measures does.
+            let shown = t[if a == "X" { "width" } else { "height" }].as_f64().zip(t[format!("source{}", if a == "X" { "Width" } else { "Height" })].as_f64()).filter(|(_, b)| *b > 0.0);
+            match shown { Some((w, b)) if bounds => w / b, _ => t[format!("scale{a}")].as_f64().unwrap_or(1.0) }
+        })
+    }).collect();
+    let odd = |v: &[f64; 2]| v.iter().any(|x| (x - k).abs() > 0.01);
+    let x = mine.iter().find(|x| x.size != to).unwrap_or(&mine[0]);
+    let scale = scales.iter().find(|v| odd(v));
+    Ok(json!({ "found": true, "size": x.size, "scale": scale, "own": x.size != to || scale.is_some() }))
 }
 
 /// Overlays show sample content for a while, so there is something to see while placing them.
@@ -299,7 +369,12 @@ mod tests {
             "GetOutputList" => json!({ "outputs": [{ "outputKind": "replay_buffer", "outputActive": true }, { "outputKind": "rtmp_output", "outputActive": w["live"] }] }),
             "GetInputList" => json!({ "inputs": list(w, "inputs", "inputName") }),
             "GetInputSettings" => json!({ "inputSettings": w["inputs"][text("inputName")] }),
-            "GetSceneItemList" => json!({ "sceneItems": w["scenes"].get(text("sceneName"))? }),
+            "GetSceneItemList" => json!({ "sceneItems": w["scenes"].get(text("sceneName"))?.as_array()?.iter().enumerate().map(|(n, i)| {
+                let mut i = i.clone();
+                i["sceneItemId"] = json!(n + 1);
+                i["sceneItemTransform"] = i["at"].clone();
+                i
+            }).collect::<Vec<_>>() }),
             "GetGroupSceneItemList" => json!({ "sceneItems": w["group"] }),
             "SetInputSettings" => { for (k, v) in d["inputSettings"].as_object()? { w["inputs"][text("inputName")][k] = v.clone(); } json!({}) }
             "CreateInput" | "CreateSceneItem" => {
@@ -312,7 +387,7 @@ mod tests {
             }
             "SetSceneItemTransform" | "SetSceneItemEnabled" => {
                 let item = &mut w["scenes"][text("sceneName")][d["sceneItemId"].as_u64()? as usize - 1];
-                if request == "SetSceneItemEnabled" { item["on"] = d["sceneItemEnabled"].clone() } else { item["at"] = d["sceneItemTransform"].clone() }
+                if request == "SetSceneItemEnabled" { item["on"] = d["sceneItemEnabled"].clone() } else { for (k, v) in d["sceneItemTransform"].as_object()? { item["at"][k] = v.clone(); } }
                 json!({})
             }
             _ => return None,
@@ -326,7 +401,9 @@ mod tests {
         assert_eq!(key("http://LOCALHOST:7450/overlay/chat?size=20&platform=Kick#x").as_deref(), Some("chat?platform=Kick"));
         assert_eq!(key("http://127.0.0.1:7450/overlay?platform=evil").as_deref(), Some("chat"));
         assert_eq!(key("http://127.0.0.1:7450/overlay/screen").as_deref(), Some("screen?id=brb"));
-        for other in ["http://127.0.0.1:7429/overlay/main", "http://127.0.0.1:7450/overlay/nope", "https://example.com/overlay/song", "http://127.0.0.1:7450/dock/live", ""] {
+        assert_eq!(key("http://127.0.0.1:7450/overlay/screen-k3x9?id=ending").as_deref(), Some("screen-k3x9?id=ending"));
+        assert_eq!(key("http://127.0.0.1:7450/overlay/chat-k3x9?platform=Kick").as_deref(), Some("chat-k3x9"));
+        for other in ["http://127.0.0.1:7429/overlay/main", "http://127.0.0.1:7450/overlay/nope", "http://127.0.0.1:7450/overlay/chat-", "http://127.0.0.1:7450/overlay/chat-a/b", "https://example.com/overlay/song", "http://127.0.0.1:7450/dock/live", ""] {
             assert_eq!(key(other), None, "{other}");
         }
     }
@@ -371,7 +448,23 @@ mod tests {
         assert_eq!(world.lock().unwrap()["inputs"]["Kosmik · Topic (2)"]["width"], 800);
         let to = json!([702, 198]);
         assert_eq!(resize(&obs, 7450, &json!({ "key": "song", "from": [540, 152], "to": to })).await.unwrap()["changed"], 1);
-        assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "from": [600, 900], "to": to })).await.unwrap(), json!({ "ok": true, "changed": 0, "kept": 1 }));
+        // The chat is 500 x 800 by hand: half as big again starts from there.
+        assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "from": [600, 900], "to": [900, 1350] })).await.unwrap()["changed"], 1);
+        assert_eq!(world.lock().unwrap()["inputs"]["Old chat"]["width"], 750);
+        assert_eq!(world.lock().unwrap()["inputs"]["Old chat"]["height"], 1200);
+        let song = |to: Value| json!({ "key": "song", "to": to, "reset": true });
+        assert_eq!(source(&obs, 7450, &song(to.clone())).await.unwrap(), json!({ "found": true, "size": to, "scale": null, "own": false }));
+        assert_eq!(source(&obs, 7450, &json!({ "key": "poll", "to": to })).await.unwrap()["found"], false);
+        {
+            let mut w = world.lock().unwrap();
+            w["inputs"]["Kosmik · Song (2)"]["width"] = json!(900);
+            let item = w["scenes"]["Break"].as_array_mut().unwrap().iter_mut().find(|i| i["sourceName"] == "Kosmik · Song (2)").unwrap();
+            item["at"] = json!({ "positionX": 40, "scaleX": 1.5, "scaleY": 2.0, "boundsType": "OBS_BOUNDS_NONE" });
+        }
+        assert_eq!(source(&obs, 7450, &song(json!([540, 152]))).await.unwrap(), json!({ "found": true, "size": [900, 198], "scale": [1.5, 2.0], "own": true }));
+        resize(&obs, 7450, &song(json!([540, 152]))).await.unwrap();
+        assert_eq!(source(&obs, 7450, &song(json!([540, 152]))).await.unwrap()["own"], false);
+        assert!(world.lock().unwrap()["scenes"]["Break"].as_array().unwrap().iter().any(|i| i["at"]["positionX"] == 40), "it stays where it was");
         assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "to": to })).await.unwrap()["changed"], 1);
     }
 

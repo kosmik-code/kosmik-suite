@@ -63,7 +63,15 @@ Each of the 19 overlays is a separate transparent browser source. Changes in the
 | Stream | Topic, Counters, Countdown, Stream title, Time live, Clock, Viewers, Links |
 | Screens | Starting, break and ending · Credits · Camera frame |
 
-Choose one of nine styles for each overlay, or use the same one everywhere. Adjust colors, type, opacity and animation, and pick English, Spanish or both for each one. You can delay chat to give moderators time to act, or show only one platform. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
+Each overlay has its own design:
+
+- **Start from a style.** Pick one of nine, then change colors, gradients, borders, shadows, text outlines, spacing and animation.
+- **Change any piece.** Click a name, a number or an icon in the preview to give it its own font, size, color and weight, or to hide it. 18 fonts are included, and you can use any font installed on your PC.
+- **Save it as a theme.** Use it on other overlays, or export it as a file to share.
+- **Duplicate an overlay.** Give each scene its own chat, or raids a different alert. Every copy has its own design, options and OBS source.
+- **Write your own CSS** for anything else. **Undo** takes back any change made in the editor.
+
+Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, or show only one platform. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
 
 ![Side-by-side overlay previews show how different styles change the colors, lettering and frames.](docs/styles.png)
 

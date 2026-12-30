@@ -10,6 +10,18 @@ pub const OVERLAYS: [&str; 19] = [
     "chat", "featured", "poll", "song", "topic", "timer", "title", "uptime", "counter", "screen", "credits",
     "alert", "goal", "latest", "viewers", "links", "camera", "emotes", "clock",
 ];
+/// What a copy of an overlay has for itself. The rest (your topic, counters, goal numbers) is one for all.
+const OWN: [(&str, &[&str]); 18] = [
+    ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events"]),
+    ("featured", &["layout"]), ("poll", &["layout"]), ("counter", &["layout"]), ("screen", &["layout"]), ("credits", &["layout"]),
+    ("song", &["layout", "progress", "tint", "paused", "seconds", "scroll"]), ("timer", &["es", "en"]), ("title", &["seconds"]), ("uptime", &["label"]),
+    ("clock", &["layout", "hours", "seconds", "date", "label", "every"]), ("goal", &["follow", "sub", "custom"]),
+    ("alert", &["text", "follow", "sub", "support", "raid", "reward", "sound", "volume"]),
+    ("latest", &["layout", "follow", "sub", "support", "raid"]), ("viewers", &["each"]),
+    ("links", &["layout", "seconds", "rest", "list"]), ("camera", &["shape", "name", "line"]), ("emotes", &["when", "size", "limit"]),
+];
+/// The pieces overlays are made of. Each one can have its own letters and colour.
+const PARTS: [&str; 11] = ["name", "body", "label", "title", "number", "second", "event", "icon", "badge", "art", "bar"];
 pub const GOALS: [&str; 3] = ["follow", "sub", "custom"];
 pub const LATEST: [&str; 4] = ["follow", "sub", "support", "raid"];
 const LINKS: [&str; 10] = ["Twitch", "Kick", "YouTube", "Discord", "Instagram", "TikTok", "X", "Bluesky", "Web", "Text"];
@@ -50,18 +62,131 @@ fn color(v: &Value) -> Value {
     let s = v.as_str().unwrap_or("");
     json!(if s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit()) { s } else { "" })
 }
-/// Null or an empty text means "as the level above": an overlay follows the general style, that one its look.
-fn style(v: &Value) -> Value {
-    let size = |k: &str, min, max| if v[k].is_number() { number(&v[k], min, max, min) } else { Value::Null };
+/// Which overlay an id is for: "chat", or "chat-k3x9" for a copy of it.
+pub fn kind_of(id: &str) -> Option<&'static str> {
+    let (kind, copy) = id.split_once('-').map_or((id, None), |(k, c)| (k, Some(c)));
+    let fine = copy.is_none_or(|c| (3..=12).contains(&c.len()) && c.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    OVERLAYS.iter().copied().find(|k| *k == kind && fine)
+}
+/// Any font by its name, with nothing that could end the CSS text it goes into.
+fn font(v: &Value) -> Value {
+    // Up to 0.2.5 there were seven, by a short name.
+    let old = [("segoe", "Segoe UI"), ("bahnschrift", "Bahnschrift"), ("consolas", "Consolas"), ("georgia", "Georgia"), ("trebuchet", "Trebuchet MS"), ("cambria", "Cambria"), ("impact", "Impact")];
+    let name = v.as_str().unwrap_or("");
+    let name = old.iter().find(|o| o.0 == name).map_or(name, |o| o.1);
+    json!(name.chars().filter(|c| !c.is_control() && !"\"'\\;{}<>".contains(*c)).take(80).collect::<String>().trim())
+}
+fn maybe(v: &Value, min: i64, max: i64) -> Value {
+    if v.is_number() { number(v, min, max, min) } else { Value::Null }
+}
+/// How one overlay looks. Null or an empty text means "as its look has it".
+fn design(v: &Value) -> Value {
+    let mut parts = Map::new();
+    for id in PARTS {
+        let p = &v["parts"][id];
+        let part = json!({
+            "size": maybe(&p["size"], 30, 300), "color": color(&p["color"]), "font": font(&p["font"]), "weight": maybe(&p["weight"], 100, 900),
+            "space": maybe(&p["space"], -3, 20), "caps": choice(&p["caps"], &["", "upper", "normal"]), "italic": choice(&p["italic"], &["", "yes", "no"]),
+            "hide": flag(&p["hide"], false)
+        });
+        if part.as_object().into_iter().flatten().any(|(_, v)| !(v.is_null() || v == "" || v == false)) {
+            parts.insert(id.into(), part);
+        }
+    }
+    let css: String = v["css"].as_str().unwrap_or("").chars().filter(|c| !c.is_control() || "\n\t".contains(*c)).take(12_000).collect();
     json!({
-        "accent": color(&v["accent"]), "panel": color(&v["panel"]), "opacity": size("opacity", 0, 100), "radius": size("radius", 0, 40),
-        "font": choice(&v["font"], &["", "segoe", "bahnschrift", "consolas", "georgia", "trebuchet", "cambria", "impact"]),
+        "look": choice(&v["look"], &LOOKS),
+        "accent": color(&v["accent"]), "panel": color(&v["panel"]), "panel2": color(&v["panel2"]), "angle": maybe(&v["angle"], 0, 360),
+        "text": color(&v["text"]), "opacity": maybe(&v["opacity"], 0, 100), "radius": maybe(&v["radius"], 0, 100), "font": font(&v["font"]),
         "frame": choice(&v["frame"], &["", "none", "outline", "shadow", "hard"]),
-        "motion": choice(&v["motion"], &["", "off", "fade", "slide", "pop"])
+        "border": maybe(&v["border"], 0, 12), "borderColor": color(&v["borderColor"]), "shadow": maybe(&v["shadow"], 0, 48),
+        "outline": maybe(&v["outline"], 0, 6), "outlineColor": color(&v["outlineColor"]), "pad": maybe(&v["pad"], 0, 80),
+        "motion": choice(&v["motion"], &["", "off", "fade", "slide", "down", "left", "right", "pop", "flip"]),
+        "speed": maybe(&v["speed"], 0, 1500), "idle": choice(&v["idle"], &["", "float", "sway", "pulse"]), "tilt": maybe(&v["tilt"], -10, 10),
+        "parts": parts, "css": css
     })
 }
 
 const LOOKS: [&str; 9] = ["studio", "daylight", "pixel", "print", "trackside", "bubble", "blueprint", "marquee", "ticket"];
+
+/// The options each kind of overlay has besides its design.
+fn content(o: &Value) -> Value {
+    let mut goals = Map::new();
+    for (id, target) in GOALS.into_iter().zip([100, 10, 10]) {
+        let g = &o["goal"][id];
+        goals.insert(id.into(), json!({
+            "show": flag(&g["show"], id == "follow"), "name": text(&g["name"], 60, ""),
+            "value": number(&g["value"], 0, 9_999_999, 0), "target": number(&g["target"], 1, 9_999_999, target)
+        }));
+    }
+    goals.insert("fresh".into(), flag(&o["goal"]["fresh"], false));
+    let links: Vec<Value> = o["links"]["list"].as_array().into_iter().flatten().take(8)
+        .map(|l| json!({ "kind": choice(&l["kind"], &LINKS), "text": text(&l["text"], 80, "") })).collect();
+    json!({
+        "featured": {
+            "seconds": number(&o["featured"]["seconds"], 0, 120, 12), "layout": choice(&o["featured"]["layout"], &["card", "bar"])
+        },
+        "poll": { "layout": choice(&o["poll"]["layout"], &["card", "wide"]) },
+        "counter": { "layout": choice(&o["counter"]["layout"], &["row", "column", "versus"]) },
+        "screen": { "layout": choice(&o["screen"]["layout"], &["card", "split"]) },
+        "credits": { "layout": choice(&o["credits"]["layout"], &["roll", "pages"]) },
+        "song": {
+            "layout": choice(&o["song"]["layout"], &["card", "compact", "cover"]),
+            "progress": flag(&o["song"]["progress"], true), "tint": flag(&o["song"]["tint"], false),
+            "paused": choice(&o["song"]["paused"], &["hide", "keep"]),
+            "seconds": number(&o["song"]["seconds"], 0, 120, 0), "scroll": number(&o["song"]["scroll"], 0, 60, 6), "any": flag(&o["song"]["any"], false)
+        },
+        "topic": { "text": text(&o["topic"]["text"], 160, ""), "show": flag(&o["topic"]["show"], false) },
+        "timer": { "es": text(&o["timer"]["es"], 60, ""), "en": text(&o["timer"]["en"], 60, "") },
+        "title": { "seconds": number(&o["title"]["seconds"], 0, 120, 12) },
+        "uptime": { "label": flag(&o["uptime"]["label"], true) },
+        "clock": {
+            "layout": choice(&o["clock"]["layout"], &["alone", "beside", "turns"]), "hours": choice(&o["clock"]["hours"], &["24", "12"]),
+            "seconds": flag(&o["clock"]["seconds"], false), "date": flag(&o["clock"]["date"], false),
+            "label": text(&o["clock"]["label"], 40, ""), "every": number(&o["clock"]["every"], 3, 600, 20)
+        },
+        "goal": goals,
+        "alert": {
+            "seconds": number(&o["alert"]["seconds"], 3, 30, 7), "text": flag(&o["alert"]["text"], true),
+            "follow": flag(&o["alert"]["follow"], true), "sub": flag(&o["alert"]["sub"], true), "raid": flag(&o["alert"]["raid"], true),
+            "support": flag(&o["alert"]["support"], true), "reward": flag(&o["alert"]["reward"], false),
+            "sound": choice(&o["alert"]["sound"], &["none", "chime", "pop", "arcade"]), "volume": number(&o["alert"]["volume"], 0, 100, 40)
+        },
+        "latest": {
+            "layout": choice(&o["latest"]["layout"], &["list", "turns"]),
+            "follow": flag(&o["latest"]["follow"], true), "sub": flag(&o["latest"]["sub"], true),
+            "support": flag(&o["latest"]["support"], true), "raid": flag(&o["latest"]["raid"], false)
+        },
+        "viewers": { "each": flag(&o["viewers"]["each"], true) },
+        "links": { "layout": choice(&o["links"]["layout"], &["turns", "list"]), "seconds": number(&o["links"]["seconds"], 3, 120, 10), "rest": number(&o["links"]["rest"], 0, 900, 0), "list": links },
+        "camera": {
+            "shape": choice(&o["camera"]["shape"], &["wide", "classic", "square", "tall", "round"]),
+            "name": text(&o["camera"]["name"], 40, ""), "line": text(&o["camera"]["line"], 60, "")
+        },
+        "emotes": { "when": choice(&o["emotes"]["when"], &["all", "combo"]), "size": number(&o["emotes"]["size"], 32, 200, 80), "limit": number(&o["emotes"]["limit"], 3, 60, 24) },
+        "chat": {
+            "platform": choice(&o["chat"]["platform"], &["", "Twitch", "Kick", "YouTube"]),
+            "style": choice(&o["chat"]["style"], &["cards", "plain", "rows"]),
+            "size": number(&o["chat"]["size"], 12, 64, 28), "limit": number(&o["chat"]["limit"], 1, 50, 8),
+            "fade": number(&o["chat"]["fade"], 0, 300, 30), "delay": number(&o["chat"]["delay"], 0, 10, 0),
+            "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false)
+        }
+    })
+}
+
+/// A copy starts as the overlay it was made from and goes its own way.
+fn copy(id: &str, c: &Value, base: &Value) -> Option<Value> {
+    let kind = kind_of(id).filter(|k| *k != id)?;
+    let mut mine = base[kind].clone();
+    merge(&mut mine, &c["set"]);
+    let mine = content(&json!({ kind: mine }))[kind].take();
+    let mut set = Map::new();
+    for k in OWN.iter().find(|o| o.0 == kind).map_or(&[][..], |o| o.1) {
+        // Of a goal, only whether it shows: the numbers are the same everywhere.
+        set.insert((*k).into(), if kind == "goal" { json!({ "show": mine[k]["show"] }) } else { mine[k].clone() });
+    }
+    Some(json!({ "name": text(&c["name"], 40, kind), "set": set }))
+}
 
 pub fn clean(v: &Value) -> Value {
     let mut presets = Map::new();
@@ -84,23 +209,38 @@ pub fn clean(v: &Value) -> Value {
             "info": flag(&s["info"], id != "ending")
         }));
     }
+    let mut overlays = content(o);
+    let copies: Map<String, Value> = o["copies"].as_object().into_iter().flatten()
+        .filter_map(|(id, c)| Some((id.clone(), copy(id, c, &overlays)?))).take(40).collect();
     let mut own = Map::new();
-    for kind in OVERLAYS {
-        let o = &o["own"][kind];
-        let mut s = style(o);
+    for id in OVERLAYS.into_iter().chain(copies.keys().map(String::as_str)) {
+        let kind = kind_of(id).unwrap_or(id);
+        let mut mine = o["own"][id].clone();
+        // Up to 0.2.5 a general style was under the ones that had nothing chosen, up to 0.2.2 one look was for all of them.
+        for (k, general) in o["style"].as_object().into_iter().flatten().filter(|_| kind == id) {
+            if mine[k].is_null() || mine[k] == "" {
+                mine[k] = general.clone();
+            }
+        }
+        if mine["look"].is_null() {
+            mine["look"] = o["look"].clone();
+        }
+        let mut s = design(&mine);
         // 0.2.0 kept this one elsewhere.
-        let align = if kind == "featured" && o["align"].is_null() { &v["overlays"]["featured"]["align"] } else { &o["align"] };
+        let align = if id == "featured" && mine["align"].is_null() { &o["featured"]["align"] } else { &mine["align"] };
         let sides: &[&str] = if ["screen", "credits"].contains(&kind) { &["center", "left", "right"] } else { &["left", "center", "right"] };
         s["align"] = choice(align, sides);
-        s["scale"] = number(&o["scale"], 50, 200, 100);
+        s["scale"] = number(&mine["scale"], 50, 200, 100);
+        // The size of its source, when the usual one isn't enough.
+        s["width"] = maybe(&mine["width"], 64, 4096);
+        s["height"] = maybe(&mine["height"], 32, 4096);
         // Up to 0.2.0 one language was for all of them.
-        let lang = if o["lang"].is_null() { &v["overlays"]["lang"] } else { &o["lang"] };
+        let lang = if mine["lang"].is_null() { &o["lang"] } else { &mine["lang"] };
         s["lang"] = choice(lang, &["both", "es", "en"]);
-        // Up to 0.2.2 one look was for all of them.
-        let look = if o["look"].is_null() { &v["overlays"]["look"] } else { &o["look"] };
-        s["look"] = choice(look, &LOOKS);
-        own.insert(kind.into(), s);
+        own.insert(id.into(), s);
     }
+    let themes: Map<String, Value> = o["themes"].as_object().into_iter().flatten().filter(|(id, t)| t.is_object() && !id.is_empty() && id.len() <= 40).take(60)
+        .map(|(id, t)| (id.clone(), json!({ "name": text(&t["name"], 40, ""), "design": design(&t["design"]) }))).collect();
     let counters: Vec<Value> = o["counters"].as_array().into_iter().flatten().filter(|c| c["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 80)).take(6)
         .map(|c| json!({ "id": c["id"], "name": text(&c["name"], 40, ""), "value": number(&c["value"], 0, 99_999, 0), "show": flag(&c["show"], true) })).collect();
     let ignore: Vec<Value> = v["chat"]["ignore"].as_array().into_iter().flatten().take(200)
@@ -110,17 +250,6 @@ pub fn clean(v: &Value) -> Value {
         "marker": flag(&m["marker"], false), "clip": text(&m["clip"], 300, "")
     })).collect();
     let skip = moments.len().saturating_sub(200);
-    let mut goals = Map::new();
-    for (id, target) in GOALS.into_iter().zip([100, 10, 10]) {
-        let g = &o["goal"][id];
-        goals.insert(id.into(), json!({
-            "show": flag(&g["show"], id == "follow"), "name": text(&g["name"], 60, ""),
-            "value": number(&g["value"], 0, 9_999_999, 0), "target": number(&g["target"], 1, 9_999_999, target)
-        }));
-    }
-    goals.insert("fresh".into(), flag(&o["goal"]["fresh"], false));
-    let links: Vec<Value> = o["links"]["list"].as_array().into_iter().flatten().take(8)
-        .map(|l| json!({ "kind": choice(&l["kind"], &LINKS), "text": text(&l["text"], 80, "") })).collect();
     // Who came last, kept between streams.
     let mut latest = Map::new();
     for id in LATEST {
@@ -129,6 +258,9 @@ pub fn clean(v: &Value) -> Value {
             json!({ "author": text(&l["author"], 80, ""), "source": text(&l["source"], 40, ""), "type": text(&l["type"], 20, ""),
                 "count": l["count"].as_i64(), "amount": text(&l["amount"], 40, ""), "userId": text(&l["userId"], 80, ""), "login": text(&l["login"], 80, "") })
         } else { Value::Null });
+    }
+    for (k, v) in [("own", json!(own)), ("copies", json!(copies)), ("themes", json!(themes)), ("counters", json!(counters)), ("screens", json!(screens))] {
+        overlays[k] = v;
     }
     json!({
         "version": 1,
@@ -142,59 +274,7 @@ pub fn clean(v: &Value) -> Value {
         },
         "clip": flag(&v["clip"], true),
         "latest": latest,
-        "overlays": {
-            "featured": {
-                "seconds": number(&o["featured"]["seconds"], 0, 120, 12), "layout": choice(&o["featured"]["layout"], &["card", "bar"])
-            },
-            "poll": { "layout": choice(&o["poll"]["layout"], &["card", "wide"]) },
-            "counter": { "layout": choice(&o["counter"]["layout"], &["row", "column", "versus"]) },
-            "screen": { "layout": choice(&o["screen"]["layout"], &["card", "split"]) },
-            "credits": { "layout": choice(&o["credits"]["layout"], &["roll", "pages"]) },
-            "style": style(&o["style"]),
-            "own": own,
-            "song": {
-                "layout": choice(&o["song"]["layout"], &["card", "compact", "cover"]),
-                "progress": flag(&o["song"]["progress"], true), "tint": flag(&o["song"]["tint"], false),
-                "paused": choice(&o["song"]["paused"], &["hide", "keep"]),
-                "seconds": number(&o["song"]["seconds"], 0, 120, 0), "any": flag(&o["song"]["any"], false)
-            },
-            "topic": { "text": text(&o["topic"]["text"], 160, ""), "show": flag(&o["topic"]["show"], false) },
-            "timer": { "es": text(&o["timer"]["es"], 60, ""), "en": text(&o["timer"]["en"], 60, "") },
-            "title": { "seconds": number(&o["title"]["seconds"], 0, 120, 12) },
-            "uptime": { "label": flag(&o["uptime"]["label"], true) },
-            "clock": {
-                "layout": choice(&o["clock"]["layout"], &["alone", "beside", "turns"]), "hours": choice(&o["clock"]["hours"], &["24", "12"]),
-                "seconds": flag(&o["clock"]["seconds"], false), "date": flag(&o["clock"]["date"], false),
-                "label": text(&o["clock"]["label"], 40, ""), "every": number(&o["clock"]["every"], 3, 600, 20)
-            },
-            "counters": counters,
-            "goal": goals,
-            "alert": {
-                "seconds": number(&o["alert"]["seconds"], 3, 30, 7), "text": flag(&o["alert"]["text"], true),
-                "follow": flag(&o["alert"]["follow"], true), "sub": flag(&o["alert"]["sub"], true), "raid": flag(&o["alert"]["raid"], true),
-                "support": flag(&o["alert"]["support"], true), "reward": flag(&o["alert"]["reward"], false),
-                "sound": choice(&o["alert"]["sound"], &["none", "chime", "pop", "arcade"]), "volume": number(&o["alert"]["volume"], 0, 100, 40)
-            },
-            "latest": {
-                "layout": choice(&o["latest"]["layout"], &["list", "turns"]),
-                "follow": flag(&o["latest"]["follow"], true), "sub": flag(&o["latest"]["sub"], true),
-                "support": flag(&o["latest"]["support"], true), "raid": flag(&o["latest"]["raid"], false)
-            },
-            "viewers": { "each": flag(&o["viewers"]["each"], true) },
-            "links": { "layout": choice(&o["links"]["layout"], &["turns", "list"]), "seconds": number(&o["links"]["seconds"], 3, 120, 10), "rest": number(&o["links"]["rest"], 0, 900, 0), "list": links },
-            "camera": {
-                "shape": choice(&o["camera"]["shape"], &["wide", "classic", "square", "tall", "round"]),
-                "name": text(&o["camera"]["name"], 40, ""), "line": text(&o["camera"]["line"], 60, "")
-            },
-            "emotes": { "when": choice(&o["emotes"]["when"], &["all", "combo"]), "size": number(&o["emotes"]["size"], 32, 200, 80), "limit": number(&o["emotes"]["limit"], 3, 60, 24) },
-            "chat": {
-                "style": choice(&o["chat"]["style"], &["cards", "plain", "rows"]),
-                "size": number(&o["chat"]["size"], 12, 64, 28), "limit": number(&o["chat"]["limit"], 1, 50, 8),
-                "fade": number(&o["chat"]["fade"], 0, 300, 30), "delay": number(&o["chat"]["delay"], 0, 10, 0),
-                "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false)
-            },
-            "screens": screens
-        },
+        "overlays": overlays,
         "moments": moments.into_iter().skip(skip).collect::<Vec<_>>()
     })
 }
@@ -259,10 +339,10 @@ mod tests {
         assert_eq!(s.data["presets"]["a"]["Kick"]["category"], "LoL");
         assert!(s.data["presets"]["a"].get("evil").is_none() && s.data.get("other").is_none());
         assert_eq!(s.data["overlays"]["chat"]["size"], 64);
-        s.patch(&json!({"overlays":{"own":{"song":{"accent":"#ff0000","opacity":200,"font":"evil"},"nope":{}},"style":{"accent":"red;}"}}})).unwrap();
+        s.patch(&json!({"overlays":{"own":{"song":{"accent":"#ff0000","opacity":200,"font":"evil\"};x"},"nope":{}, "chat":{"accent":"red;}"}}}})).unwrap();
         let song = &s.data["overlays"]["own"]["song"];
-        assert_eq!((&song["accent"], &song["opacity"], &song["font"], &song["radius"]), (&json!("#ff0000"), &json!(100), &json!(""), &Value::Null));
-        assert!(s.data["overlays"]["style"]["accent"] == "" && s.data["overlays"]["own"].get("nope").is_none());
+        assert_eq!((&song["accent"], &song["opacity"], &song["font"], &song["radius"]), (&json!("#ff0000"), &json!(100), &json!("evilx"), &Value::Null));
+        assert!(s.data["overlays"]["own"]["chat"]["accent"] == "" && s.data["overlays"]["own"].get("nope").is_none());
         s.patch(&json!({"overlays":{"own":{"song":{"opacity":null}}}})).unwrap();
         assert!(s.data["overlays"]["own"]["song"]["opacity"].is_null());
         assert_eq!(clean(&json!({"overlays":{"featured":{"align":"right"}}}))["overlays"]["own"]["featured"]["align"], "right");
@@ -276,11 +356,37 @@ mod tests {
         assert_eq!((&s.data["overlays"]["own"]["song"]["look"], &s.data["overlays"]["own"]["chat"]["look"]), (&json!("ticket"), &json!("studio")));
         s.patch(&json!({"overlays":{"clock":{"layout":"turns","hours":"13","every":1}}})).unwrap();
         assert_eq!(s.data["overlays"]["clock"], json!({ "layout": "turns", "hours": "24", "seconds": false, "date": false, "label": "", "every": 3 }));
+        // The general style of before ends up in each overlay that had nothing of its own.
+        let old = clean(&json!({"overlays":{"style":{"accent":"#112233","font":"consolas","opacity":40},"own":{"song":{"accent":"#ff0000"}}}}))["overlays"].take();
+        assert_eq!((&old["own"]["song"]["accent"], &old["own"]["song"]["opacity"], &old["own"]["chat"]["accent"], &old["own"]["chat"]["font"]), (&json!("#ff0000"), &json!(40), &json!("#112233"), &json!("Consolas")));
+        assert!(old["style"].is_null());
         s.patch(&json!({"presets":{"a":null}})).unwrap();
         assert!(s.data["presets"].get("a").is_none() && s.data["presets"].get("b").is_some());
         std::fs::write(dir.join("control.json"), "{oops").unwrap();
         assert_eq!(Store::load(&dir).data, clean(&Value::Null));
         assert!(std::fs::read_dir(&dir).unwrap().any(|f| f.unwrap().file_name().to_string_lossy().starts_with("control.broken-")));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn copies_parts_and_themes_keep_only_what_they_should() {
+        let mut v = clean(&json!({"overlays":{"chat":{"limit":5},"goal":{"follow":{"value":7}},
+            "copies":{"chat-k3x9":{"name":"Vertical","set":{"platform":"Kick","size":900,"evil":1}},"goal-abc":{"set":{"sub":{"show":true,"value":3}}},
+                "topic-abc":{},"nope-abc":{},"chat":{},"chat-NO!":{},"chat-a-b":{}},
+            "own":{"chat-k3x9":{"look":"pixel","width":9000,"parts":{"name":{"size":900,"color":"#00ff00"},"body":{"hide":false},"evil":{"size":2}},"css":".name{color:red}\n\u{0}"}, "chat-gone":{"look":"pixel"}},
+            "themes":{"t1":{"name":"Mine","design":{"look":"ticket","align":"right","parts":{"name":{"hide":true}}}},"bad":4}}}));
+        let o = v["overlays"].take();
+        assert_eq!(o["copies"].as_object().unwrap().keys().collect::<Vec<_>>(), ["chat-k3x9", "goal-abc", "topic-abc"]);
+        assert_eq!(o["copies"]["chat-k3x9"], json!({ "name": "Vertical", "set": { "platform": "Kick", "style": "cards", "size": 64, "limit": 5, "fade": 30, "delay": 0, "commands": false, "events": false } }));
+        assert_eq!(o["copies"]["goal-abc"]["set"], json!({ "follow": { "show": true }, "sub": { "show": true }, "custom": { "show": false } }));
+        let mine = &o["own"]["chat-k3x9"];
+        assert_eq!((&mine["look"], &mine["width"], &mine["css"], &o["own"]["chat"]["look"]), (&json!("pixel"), &json!(4096), &json!(".name{color:red}\n"), &json!("studio")));
+        assert_eq!(mine["parts"], json!({ "name": { "size": 300, "color": "#00ff00", "font": "", "weight": null, "space": null, "caps": "", "italic": "", "hide": false } }));
+        assert!(o["own"].get("chat-gone").is_none());
+        assert!(o["themes"]["t1"]["design"]["parts"]["name"]["hide"] == true && o["themes"]["t1"]["design"].get("align").is_none() && o["themes"].get("bad").is_none());
+        assert_eq!([kind_of("chat"), kind_of("chat-k3x9"), kind_of("chat-"), kind_of("x-abc"), kind_of("chat-../a")], [Some("chat"), Some("chat"), None, None, None]);
+        // Cleaning again changes nothing.
+        let again = json!({ "overlays": o });
+        assert_eq!(clean(&again)["overlays"], again["overlays"]);
     }
 }

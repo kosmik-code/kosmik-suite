@@ -10,7 +10,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use crate::store::OVERLAYS;
+use crate::store::kind_of;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,6 +62,8 @@ fn file(app: &App, name: &str) -> Response {
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("txt") => "text/plain; charset=utf-8",
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     let known = PUBLIC.get_file(name);
@@ -80,7 +82,7 @@ async fn page(State(app): State<App>, req: Request) -> Response {
     match req.uri().path() {
         "/" | "/dock" | "/dock/live" | "/dock/info" => file(&app, "index.html"),
         "/overlay" => file(&app, "overlay.html"),
-        path if path.strip_prefix("/overlay/").is_some_and(|kind| OVERLAYS.contains(&kind)) => file(&app, "overlay.html"),
+        path if path.strip_prefix("/overlay/").is_some_and(|id| kind_of(id).is_some()) => file(&app, "overlay.html"),
         path => file(&app, path.trim_start_matches('/')),
     }
 }
@@ -127,12 +129,23 @@ fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
+/// Every font installed on this PC, by name. Works the same on Linux.
+fn fonts() -> Vec<String> {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    let mut names: Vec<String> = db.faces().filter_map(|f| f.families.first()).map(|f| f.0.trim().to_string()).filter(|n| !n.is_empty() && !n.starts_with(['.', '@'])).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    names
+}
+
 pub fn router(app: App) -> Router {
     type S = State<App>;
     Router::new()
         .route("/ws", get(socket))
         .route("/Control.cs", get(|| async { ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], ACTION_CODE) }))
         .route("/api/health", get(|State(a): S| async move { Json(a.hub.health()) }))
+        .route("/api/fonts", get(|| async { Json(tokio::task::spawn_blocking(fonts).await.unwrap_or_default()) }))
         .route("/api/art/{id}", get(|State(a): S, Path(id): Path<String>| async move {
             match a.hub.art(&id) {
                 Some((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
@@ -171,6 +184,7 @@ pub fn router(app: App) -> Router {
                 "look" => crate::obs::look(&a.obs, a.port).await,
                 "add" => crate::obs::add(&a.obs, a.port, &b).await,
                 "resize" => crate::obs::resize(&a.obs, a.port, &b).await,
+                "source" => crate::obs::source(&a.obs, a.port, &b).await,
                 "samples" if b["on"] == false => { a.hub.samples(false); Ok(json!({ "ok": true })) }
                 "samples" => crate::obs::samples(&a.hub, &a.obs).await,
                 _ => Err((400, "invalid")),

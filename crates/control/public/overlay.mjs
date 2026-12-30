@@ -2,6 +2,7 @@
 import { connect } from './client.mjs';
 import { day, time, turn } from './clock.mjs';
 import { css, parse, tokens, vivid } from './color.mjs';
+import { effects, kindOf, partRules, stacks, viewOf } from './design.mjs';
 import { catalog } from './emotes.mjs';
 import { fillRow, visible } from './feed.mjs';
 import { setLanguage, t } from './i18n.mjs';
@@ -9,7 +10,8 @@ import { play } from './sound.mjs';
 import { clock, element, icon } from './ui.mjs';
 
 const params = new URLSearchParams(location.search);
-const kind = location.pathname.split('/')[2] || 'chat';
+// "chat", or "chat-k3x9" for a copy with a design and options of its own.
+const id = location.pathname.split('/')[2] || 'chat', kind = kindOf(id);
 // Example content: in the preview, and in OBS while the sources are being placed.
 let preview = params.has('preview'), begun = false;
 const stage = document.getElementById('stage');
@@ -18,7 +20,7 @@ document.documentElement.dataset.kind = kind;
 const maps = {};
 let online = false;
 
-const lang = () => state.settings.overlays.own[kind].lang;
+const lang = () => state.settings.overlays.own[id]?.lang || 'both';
 function both(es, en, sep = ' / ') { return lang() === 'es' ? es : lang() === 'en' ? en : es + sep + en; }
 const say = key => { const words = l => { setLanguage(l); return t(key); }; return both(words('es'), words('en')); };
 
@@ -36,11 +38,11 @@ const sample = [
 // ---------- chat ----------
 const rows = new Map();
 function options() {
-  const s = state.settings.overlays.chat;
+  const s = settings().chat;
   // Addresses copied from the first preview carry their options with them. Those still win.
   const n = (key, min, max, value) => { const x = parseInt(params.get(key), 10); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : value; };
   return {
-    platform:params.get('platform') || '', size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
+    platform:params.get('platform') || s.platform, size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
     style:params.get('style') || s.style, commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
     ignore:[...state.settings.chat.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
   };
@@ -86,7 +88,7 @@ function redrawChat() {
   document.body.style.fontSize = o.size + 'px';
   for (const name of ['plain', 'rows']) document.body.classList.toggle(name, o.style === name);
   if (state.live.chatHidden && !preview) return;
-  for (const m of preview ? sample : state.items) receive(m);
+  for (const m of preview ? [...sample, { kind:'event', key:'s9', at:Date.now(), type:'follow', source:'Twitch', author:'lucia_vt', text:'' }] : state.items) receive(m);
 }
 
 // ---------- featured message ----------
@@ -146,11 +148,15 @@ function line(parent, text, className) {
   parent.append(e);
   return e;
 }
-const settings = () => state.settings.overlays;
+let seen, mine;
+function settings() {
+  if (seen !== state.settings.overlays) { seen = state.settings.overlays; mine = viewOf(seen, id); }
+  return mine;
+}
 
 // ---------- now playing ----------
 const note = 'M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zm12-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0z';
-let pausedAt = 0, songSince = 0, songKey, tint = '';
+let heard = false, pausedAt = 0, songSince = 0, songKey, tint = '';
 function drawArt(box, id) {
   const image = new Image();
   image.onload = () => {
@@ -172,13 +178,36 @@ function drawArt(box, id) {
   };
   image.src = '/api/art/' + id;
 }
+// A name that doesn't fit stays still for a while, goes round once and rests again.
+function goRound(e, pause) {
+  const still = !pause || document.documentElement.dataset.motion === 'off';
+  let first = e.firstElementChild;
+  if (!first) { first = element('span', e.textContent); e.replaceChildren(first); }
+  // Two lines of a big cover are enough for most. Longer than that, it becomes one that moves.
+  if (!e.dataset.round && !still) e.classList.toggle('one', e.scrollHeight > e.clientHeight + 4);
+  const width = first.offsetWidth, css = getComputedStyle(e), room = Math.floor(e.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight)), key = still || !room || width <= room + 1 ? '' : [width, room, pause].join();
+  if ((e.dataset.round || '') === key) return;
+  e.dataset.round = key;
+  for (const a of e.getAnimations({ subtree:true })) a.cancel();
+  e.classList.toggle('round', !!key);
+  e.replaceChildren(first);
+  if (!key) return;
+  const again = first.cloneNode(true), gap = 48, all = width + gap, moving = all / 55 * 1000, rest = pause * 1000;
+  again.setAttribute('aria-hidden', 'true');
+  e.append(again);
+  const far = (css.direction === 'rtl' ? '' : '-') + all + 'px';
+  for (const x of [first, again]) x.animate([{ translate:'0' }, { translate:'0', offset:rest / (rest + moving) }, { translate:far }], { duration:rest + moving, iterations:Infinity });
+}
 function song() {
   const o = settings().song;
   const m = state.music || (preview ? { title:'Una canción de ejemplo', artist:'Artista', album:'', playing:true, position:84000, at:Date.now(), duration:213000 } : null);
   const key = m && JSON.stringify([m.title, m.artist, m.album]);
   if (key !== songKey) { songKey = key; songSince = Date.now(); tint = ''; if (o.tint) style(); }
   if (!m || m.playing) pausedAt = 0; else pausedAt ||= Date.now();
-  const hide = !m || (!preview && ((o.paused === 'hide' && pausedAt && Date.now() - pausedAt > 5000) || (o.seconds && Date.now() - songSince > o.seconds * 1000)));
+  // With examples in OBS a song that was already paused stays, so it can be placed. One that is paused now still hides.
+  if (state.music?.playing) heard = true;
+  const stays = params.has('preview') || preview && !heard;
+  const hide = !m || (!stays && ((o.paused === 'hide' && pausedAt && Date.now() - pausedAt > 5000) || (o.seconds && Date.now() - songSince > o.seconds * 1000)));
   const p = present(hide ? null : key + o.layout + o.progress, box => {
     const art = element('div', '', 'art');
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -195,6 +224,7 @@ function song() {
   }, 'song-' + o.layout);
   if (!p) return;
   p.classList.toggle('paused', !m.playing);
+  if (p.isConnected) for (const e of p.querySelectorAll('.words > .title, .artist')) goRound(e, o.scroll);
   const art = p.querySelector('.art');
   if (m.art && art.dataset.id !== m.art) { art.dataset.id = m.art; drawArt(art, m.art); }
   const bar = p.querySelector('.bar');
@@ -315,12 +345,12 @@ function credits() {
 }
 
 // ---------- starting, break, ending ----------
-const id = ['starting', 'brb', 'ending'].includes(params.get('id')) ? params.get('id') : 'brb';
+const moment = ['starting', 'brb', 'ending'].includes(params.get('id')) ? params.get('id') : 'brb';
 let screenKey;
 function screen() {
-  const s = state.settings.overlays.screens[id];
+  const s = state.settings.overlays.screens[moment];
   const info = ['Twitch', 'Kick', 'YouTube'].map(p => state.live.info[p]).find(i => i?.title || i?.category) || (preview ? { title:'Ranked con los pibes | !discord', category:'League of Legends' } : {});
-  const ends = preview ? Date.now() + 299000 : state.live.timers[id];
+  const ends = preview ? Date.now() + 299000 : state.live.timers[moment];
   const left = ends - Date.now();
   // Just past zero there is still something to say; long after, there isn't.
   const time = !ends || left < -900000 ? '' : left > 0 ? clock(Math.ceil(left / 1000)) : both('¡Ya casi!', 'Any moment now');
@@ -390,10 +420,17 @@ const glyphs = { subscriber:'follow', follow:'follow', sub:'sub', resub:'sub', m
 let alertAt, onAir = true;
 // OBS says when this source is on stream. An alert nobody can see makes no sound.
 addEventListener('obsSourceActiveChanged', e => { onAir = e.detail?.active !== false; });
+// A copy can take some of the alerts, like the raids. The first one leaves those to it.
+const alertGroup = m => ({ follow:'follow', subscriber:'follow', sub:'sub', resub:'sub', gift:'sub', member:'sub', milestone:'sub', raid:'raid', reward:'reward' })[m.type] || 'support';
+function forUs(m, o) {
+  const group = alertGroup(m);
+  if (o[group] || id !== kind) return o[group];
+  return !!m.test && !Object.entries(settings().copies).some(([k, c]) => kindOf(k) === 'alert' && c.set[group]);
+}
 function alert() {
   const o = settings().alert;
   const a = preview ? { shownAt:1, item:{ key:'s', kind:'event', type:'resub', source:'Twitch', author:'NoahPlays', count:8, text:'¡Ocho meses ya! Kappa' } } : state.live.alert;
-  const m = a?.item;
+  const m = a?.item && (preview || forUs(a.item, o)) ? a.item : null;
   // The hidden chat includes what people write in here.
   const words = m && o.text && !state.live.chatHidden ? m.text : '';
   const p = present(m ? m.key + '/' + a.shownAt + !!words : null, box => {
@@ -595,56 +632,68 @@ function emotes() {
 const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, clock:timeOfDay, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
 
 // ---------- appearance ----------
-const fonts = {
-  segoe:['"Segoe UI Variable Text","Segoe UI",sans-serif'], bahnschrift:['Bahnschrift,"Segoe UI",sans-serif', '"Bahnschrift SemiCondensed",Bahnschrift,sans-serif'],
-  consolas:['Consolas,monospace'], georgia:['Georgia,serif'], trebuchet:['"Trebuchet MS","Segoe UI",sans-serif'], cambria:['Cambria,Georgia,serif', 'Constantia,Cambria,serif'], impact:['"Segoe UI",sans-serif', 'Impact,"Segoe UI",sans-serif']
-};
 const names = ['panel', 'text', 'muted', 'accent', 'track', 'fill', 'twitch', 'kick', 'youtube'];
 const looks = ['studio', 'daylight', 'pixel', 'print', 'trackside', 'bubble', 'blueprint', 'marquee', 'ticket'];
 let lastStyle;
 // Fonts put their letters at different heights inside the same line. Measured here, so the style can level them:
 // how far the middle of a capital is below the middle of its line, and how tall a capital is, both per em.
 const ruler = document.createElement('canvas').getContext('2d');
+function measure(font, weight = 600) {
+  ruler.font = weight + ' 200px ' + font;
+  const m = ruler.measureText('H'), cap = m.actualBoundingBoxAscent / 200;
+  return { cap:cap.toFixed(3), low:((m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 400 - cap / 2).toFixed(3) };
+}
 function level(root) {
   const now = getComputedStyle(root);
   for (const [id, font, weight] of [['l', '--label', 600], ['f', '--font', 500]]) {
-    ruler.font = weight + ' 200px ' + now.getPropertyValue(font);
-    const m = ruler.measureText('H'), cap = m.actualBoundingBoxAscent / 200;
-    root.style.setProperty('--cap-' + id, cap.toFixed(3));
-    root.style.setProperty('--low-' + id, ((m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 400 - cap / 2).toFixed(3));
+    const { cap, low } = measure(now.getPropertyValue(font), weight);
+    root.style.setProperty('--cap-' + id, cap);
+    root.style.setProperty('--low-' + id, low);
   }
 }
-// Its look, then what was chosen for every overlay, then what was chosen for this one.
+const sheet = document.head.appendChild(element('style'));
+// Its look, then what somebody chose for this one, then for each piece of it, then their own CSS.
 function style() {
-  const o = settings(), mine = o.own[kind] || {}, root = document.documentElement;
-  const pick = k => mine[k] === '' || mine[k] == null ? o.style[k] : mine[k];
-  const chosen = Object.fromEntries(['accent', 'panel', 'opacity', 'radius', 'font', 'frame', 'motion'].map(k => [k, pick(k)]));
-  if (kind === 'song' && o.song.tint && tint) chosen.accent = tint;
-  const look = looks.includes(params.get('look')) ? params.get('look') : mine.look;
-  const key = JSON.stringify([look, chosen, mine.scale, mine.align]);
+  const chosen = { ...settings().own[id] }, root = document.documentElement;
+  if (kind === 'song' && settings().song.tint && tint) chosen.accent = tint;
+  const look = [params.get('look'), chosen.look].find(l => looks.includes(l)) || 'studio';
+  const key = JSON.stringify([look, chosen]);
   if (key === lastStyle) return;
   lastStyle = key;
   root.removeAttribute('style');
   root.dataset.look = look;
-  const now = getComputedStyle(root);
+  root.dataset.frame = chosen.border != null ? 'own' : chosen.frame || '';
+  const now = getComputedStyle(root), set = (k, v) => root.style.setProperty(k, v);
   const base = Object.fromEntries(names.map(n => [n, now.getPropertyValue('--' + n).trim()]));
-  for (const [name, value] of Object.entries(tokens(base, chosen))) root.style.setProperty('--' + name, value);
+  const colors = tokens(base, chosen);
+  for (const [name, value] of Object.entries(colors)) set('--' + name, value);
   // Words on a block of the accent colour take the panel's colour, never see-through.
-  const back = parse(root.style.getPropertyValue('--panel') || base.panel);
-  root.style.setProperty('--on', css([back[0], back[1], back[2], 1]));
-  if (chosen.radius != null) root.style.setProperty('--radius', chosen.radius + 'px');
-  if (fonts[chosen.font]) { root.style.setProperty('--font', fonts[chosen.font][0]); root.style.setProperty('--label', fonts[chosen.font].at(-1)); }
-  level(root);
-  root.dataset.frame = chosen.frame || '';
+  const back = parse(colors.panel || base.panel);
+  set('--on', css([back[0], back[1], back[2], 1]));
+  for (const [name, value] of Object.entries(effects(chosen, { panel:colors.panel || base.panel, text:colors.text || base.text }))) set(name, value);
+  if (chosen.radius != null) set('--radius', chosen.radius + 'px');
+  if (chosen.font) { const [text, head] = stacks(chosen.font); set('--font', text); set('--label', head); }
+  for (const [name, on] of [['pad', chosen.pad != null], ['tilt', chosen.tilt]]) root.toggleAttribute('data-' + name, !!on);
   root.dataset.motion = chosen.motion || '';
-  root.dataset.side = mine.align || 'left';
-  root.style.zoom = (mine.scale || 100) / 100;
-  root.style.setProperty('--side', { left:'flex-start', center:'center', right:'flex-end' }[mine.align]);
+  root.dataset.idle = chosen.idle || '';
+  root.dataset.side = chosen.align || 'left';
+  root.style.zoom = (chosen.scale || 100) / 100;
+  set('--side', { left:'flex-start', center:'center', right:'flex-end' }[chosen.align]);
+  const finish = () => {
+    level(root);
+    sheet.textContent = partRules(kind, chosen.parts, (font, weight) => measure(stacks(font)[1], weight || 600)) + '\n' + (chosen.css || '');
+  };
+  finish();
+  // Fonts that come with the program arrive a moment later, and sit differently than the one shown until then.
+  const used = [now.getPropertyValue('--font'), now.getPropertyValue('--label'), ...Object.values(chosen.parts || {}).filter(p => p.font).map(p => stacks(p.font)[1])];
+  Promise.all(used.flatMap(f => [500, 700].map(w => document.fonts.load(w + ' 20px ' + f)))).then(all => { if (all.flat().length && lastStyle === key) finish(); }).catch(() => {});
 }
 
 let chatLook;
 function apply(what) {
-  const o = state.settings.overlays;
+  const o = settings();
+  // A copy that was deleted leaves its OBS source empty.
+  document.body.hidden = !o.own[id];
   style();
   if (kind === 'chat') {
     const look = JSON.stringify([o.chat, lang(), state.settings.chat.ignore, state.live.chatHidden, state.live.chatSince]);

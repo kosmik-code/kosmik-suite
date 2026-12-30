@@ -32,10 +32,13 @@ export function tokens(base, style) {
   const out = {};
   let panel = parse(base.panel), text = parse(base.text);
   const alpha = style.opacity == null ? panel[3] : style.opacity / 100;
-  const own = parse(style.panel || '');
-  if (own) {
-    panel = own;
-    if (contrast(text, panel) < 7) text = contrast(white, panel) >= contrast(black, panel) ? white : black;
+  // The second colour of a gradient is also behind the words. Somebody's own text colour is taken as it is.
+  const own = parse(style.panel || ''), second = parse(style.panel2 || ''), words = parse(style.text || '');
+  if (own || second || words) {
+    if (own) panel = own;
+    const least = c => Math.min(contrast(c, panel), second ? contrast(c, second) : 99);
+    if (words) text = words;
+    else if (least(text) < 7) text = least(white) >= least(black) ? white : black;
     out.text = css(text);
     out.muted = css(readable(mix(text, panel, .35), panel, text));
     out.track = css(mix(panel, text, .14));
@@ -43,7 +46,7 @@ export function tokens(base, style) {
   }
   if (own || style.opacity != null) out.panel = css([panel[0], panel[1], panel[2], alpha]);
   const accent = parse(style.accent || '');
-  if (accent || own || alpha < .6) {
+  if (accent || own || second || words || alpha < .6) {
     const picked = accent || parse(base.accent);
     // With the game showing through, a colour needs more contrast than on a solid panel.
     out.accent = css(readable(picked, panel, text, alpha < .6 ? 8 : 4.5));

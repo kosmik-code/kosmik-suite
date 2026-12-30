@@ -623,7 +623,9 @@ impl Hub {
             Some("reward") => "reward",
             _ => "support",
         };
-        if s.store.data["overlays"]["alert"][group] != true {
+        // A copy may be the one that shows these.
+        let o = &s.store.data["overlays"];
+        if o["alert"][group] != true && !o["copies"].as_object().into_iter().flatten().any(|(id, c)| id.starts_with("alert-") && c["set"][group] == true) {
             return;
         }
         // Many follows at once (after a raid, or bots) share one alert instead of blocking the rest for minutes.

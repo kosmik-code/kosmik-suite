@@ -1,16 +1,16 @@
 import { post } from './client.mjs';
+import { kindOf } from './design.mjs';
 import { t, why } from './i18n.mjs';
 import { button, element, toast } from './ui.mjs';
 
 const screens = ['starting', 'brb', 'ending'];
-export const nameOf = key => {
-  const [kind, option] = key.split('?');
-  const value = option?.split('=')[1];
-  return !value ? t('ov.' + kind) : kind === 'screen' ? t('screen.' + value) : t('ov.' + kind) + ' ' + value;
-};
-
 // "Add to OBS": pick a scene and the overlays it should have. Nothing is added before pressing Add.
-export function mountObs({ groups, size }) {
+// groups() are the overlays with their copies, nameOf(id) what they are called.
+export function mountObs({ groups, size, nameOf }) {
+  const nameFor = key => {
+    const [id, option] = key.split('?'), value = option?.split('=')[1];
+    return !value ? nameOf(id) : kindOf(id) !== 'screen' ? nameOf(id) + ' ' + value : t('screen.' + value) + (id === 'screen' ? '' : ' · ' + nameOf(id));
+  };
   const reason = r => t('obs.failed', { why:why(r.error) });
 
   async function open(key) {
@@ -32,11 +32,11 @@ export function mountObs({ groups, size }) {
       note.textContent = obs.busy && scene.value === obs.program ? t('obs.onair') : '';
       note.hidden = !note.textContent;
       list.replaceChildren();
-      for (const [group, kinds] of groups) {
+      for (const [group, kinds] of groups()) {
         const box = element('section');
         box.append(element('h3', t('cat.' + group)));
         for (const kind of kinds) {
-          const keys = kind === 'screen' ? screens.map(s => 'screen?id=' + s) : key.startsWith('chat?') && kind === 'chat' ? ['chat', key] : [kind];
+          const keys = kindOf(kind) === 'screen' ? screens.map(s => kind + '?id=' + s) : key.startsWith('chat?') && kind === 'chat' ? ['chat', key] : [kind];
           for (const k of keys) {
             const row = element('div', '', 'obs-row'), name = element('label', '', 'check'), box2 = element('input');
             const there = has.includes(k);
@@ -45,12 +45,12 @@ export function mountObs({ groups, size }) {
             box2.disabled = there;
             box2.checked = there || picked.has(k);
             box2.onchange = () => { if (box2.checked) picked.add(k); else picked.delete(k); count(); };
-            name.append(box2, element('span', nameOf(k)));
+            name.append(box2, element('span', nameFor(k)));
             row.append(name);
             const want = size(kind), odd = there && obs.sources.find(s => s.key === k && s.size.join() !== want.join());
             if (odd) {
               const b = button(t('obs.use', { w:want[0], h:want[1] }), async () => {
-                const r = await post('obs', { do:'resize', key:k, to:want });
+                const r = await post('obs', { do:'resize', key:k, to:want, reset:true });
                 if (r.error) return fail(r);
                 for (const s of obs.sources) if (s.key === k) s.size = want;
                 draw();
@@ -69,7 +69,7 @@ export function mountObs({ groups, size }) {
     function count() { const n = wanted().length; go.textContent = n > 1 ? t('obs.go.n', { n }) : t('obs.go'); go.disabled = !n; }
     async function add() {
       go.disabled = true;
-      const r = await post('obs', { do:'add', scene:scene.value, items:wanted().map(k => ({ key:k, name:'Kosmik · ' + nameOf(k), size:size(k.split('?')[0]) })) });
+      const r = await post('obs', { do:'add', scene:scene.value, items:wanted().map(k => ({ key:k, name:'Kosmik · ' + nameFor(k), size:size(k.split('?')[0]) })) });
       if (r.error) { fail(r); go.disabled = false; return; }
       dialog.close();
       // Most overlays are empty until something happens. Examples make them visible while they are moved.

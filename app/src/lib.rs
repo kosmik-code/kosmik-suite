@@ -13,7 +13,6 @@ use moving::Old;
 use parts::{PARTS, Parts, Ports};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -84,8 +83,8 @@ pub struct Suite {
     desktop: OnceLock<Box<dyn Desktop>>,
     /// What the window shows about updates: null, or { state, version, url, error }.
     update: Mutex<Value>,
-    /// The Voice page has changes that aren't saved.
-    dirty: AtomicBool,
+    /// The parts whose pages have changes that aren't saved, as the window reports them.
+    dirty: Mutex<Vec<String>>,
     /// One move at a time.
     moving: tokio::sync::Mutex<()>,
 }
@@ -172,7 +171,7 @@ impl Suite {
             settings: Mutex::new(settings),
             desktop: OnceLock::new(),
             update: Mutex::new(Value::Null),
-            dirty: AtomicBool::new(false),
+            dirty: Mutex::new(vec![]),
             moving: tokio::sync::Mutex::new(()),
         });
         let app = server::App { suite: suite.clone(), port, public_dir: opts.public_dir };
@@ -301,12 +300,13 @@ impl Suite {
         *lock(&self.update) = v;
     }
 
-    pub fn dirty(&self) -> bool {
-        self.dirty.load(Ordering::SeqCst)
+    /// The parts whose pages have edits that aren't saved.
+    pub fn dirty(&self) -> Vec<String> {
+        lock(&self.dirty).clone()
     }
 
-    pub fn set_dirty(&self, on: bool) {
-        self.dirty.store(on, Ordering::SeqCst);
+    pub fn set_dirty(&self, parts: Vec<String>) {
+        *lock(&self.dirty) = parts;
     }
 
     /// Everything the window shows. Never a password or a token.

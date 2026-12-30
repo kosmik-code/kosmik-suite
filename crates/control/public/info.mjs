@@ -1,9 +1,8 @@
 import { post, save } from './client.mjs';
 import { t, why } from './i18n.mjs';
 import { changes, pending, platforms, rows, update } from './publish.mjs';
-import { button, byId, element, icon } from './ui.mjs';
+import { button, byId, element, icon, toast } from './ui.mjs';
 
-export const currentPreset = state => state.settings.presets[state.settings.preset];
 const call = body => post('metadata', body);
 
 function resultText(platform, result) {
@@ -22,15 +21,19 @@ export function runUpdate(state, preset, step = () => {}) {
     const result = await update(row, {
       shown:state.live.info[p], broadcast:state.live.broadcast, call, step:s => step(p, { text:t('st.' + s), busy:true })
     });
-    const said = resultText(p, result);
+    let said = resultText(p, result);
+    // The category went out by itself: the title has something to fix first.
+    if (row.issue && !said.bad) said = { text:t('st.partial'), warn:true };
     step(p, said);
-    return { platform:p, error:said.bad ? said.text : '' };
+    return { platform:p, error:said.bad || said.warn ? said.text : '' };
   }));
 }
 
 export function mountInfo(state) {
   const cards = {}, notes = {};
   let draft = {}, busy = false, timer, dirty = false, sureDelete;
+  // The preset on screen and what the program has of it. What is typed is only ever saved to this one.
+  let mine, base = {}, naming;
 
   for (const p of platforms) {
     const card = element('section', '', 'block channel');
@@ -67,47 +70,90 @@ export function mountInfo(state) {
   }
   byId('game').oninput = byId('title').oninput = byId('presetName').oninput = edited;
 
-  const id = () => state.settings.preset || 'manual';
-  const profile = () => state.layouts.profiles.find(p => p.id === id());
-  function read() {
-    const p = { name:profile()?.name || byId('presetName').value.trim(), game:byId('game').value, title:byId('title').value };
-    for (const x of platforms) p[x] = { override:cards[x].override.value, category:cards[x].category.value, off:!cards[x].on.checked };
+  // Every field by its place in a preset: "title", "Kick.category"...
+  const inputs = { name:byId('presetName'), game:byId('game'), title:byId('title') };
+  for (const p of platforms) Object.assign(inputs, { [p + '.override']:cards[p].override, [p + '.category']:cards[p].category, [p + '.off']:cards[p].on });
+  const keys = Object.keys(inputs);
+  const value = k => k.endsWith('.off') ? !inputs[k].checked : inputs[k].value;
+  const put = (k, v) => { if (value(k) === v) return; if (k.endsWith('.off')) inputs[k].checked = !v; else inputs[k].value = v; };
+  const flat = p => Object.fromEntries(keys.map(k => { const [a, b] = k.split('.'); return [k, b ? p[a]?.[b] || (b === 'off' ? false : '') : p[a] || '']; }));
+  const nested = values => {
+    const p = {};
+    for (const [k, v] of Object.entries(values)) { const [a, b] = k.split('.'); if (b) (p[a] ??= {})[b] = v; else p[a] = v; }
     return p;
+  };
+
+  const profile = () => state.layouts.profiles.find(p => p.id === mine);
+  const saved = () => state.settings.presets[mine];
+  const stored = () => flat(saved() || { name:profile()?.name, game:profile()?.name });
+  function read() {
+    const now = Object.fromEntries(keys.map(k => [k, value(k)]));
+    now.name = profile()?.name || now.name.trim();
+    return now;
   }
   function edited() {
-    draft = read();
+    draft = nested(read());
     dirty = true;
     for (const p of platforms) delete notes[p];
-    byId('saved').textContent = '…';
+    say('…');
     clearTimeout(timer);
     timer = setTimeout(store, 500);
     paint();
   }
+  function say(text, bad = false) {
+    byId('saved').textContent = text;
+    byId('saved').classList.toggle('tone-bad', bad);
+  }
+  // Only what was changed here goes out, so another window's edits to the rest stay.
+  function changed() {
+    const now = read();
+    return saved() ? Object.fromEntries(keys.filter(k => now[k] !== base[k]).map(k => [k, now[k]])) : now;
+  }
   async function store() {
     clearTimeout(timer);
-    if (!dirty) return;
+    if (!dirty) return true;
+    const sent = changed(), to = mine;
     dirty = false;
-    const r = await save({ presets:{ [id()]:draft } });
-    if (r.error) dirty = true;
-    byId('saved').textContent = r.error ? why(r.error) : t('info.saved');
-    byId('saved').classList.toggle('tone-bad', !!r.error);
-  }
-  addEventListener('pagehide', () => { if (dirty) fetch('/api/settings', { method:'PUT', keepalive:true, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ presets:{ [id()]:draft } }) }); });
-
-  function load() {
-    const p = currentPreset(state) || { name:profile()?.name || '', game:profile()?.name || '', title:'' };
-    byId('presetName').value = p.name || '';
-    byId('game').value = p.game || '';
-    byId('title').value = p.title || '';
-    for (const x of platforms) {
-      const own = p[x] || {};
-      cards[x].on.checked = !own.off;
-      cards[x].category.value = own.category || '';
-      cards[x].override.value = own.override || '';
-      cards[x].own.open = !!own.override;
+    const r = await save({ presets:{ [to]:nested(sent) } });
+    if (r.error) {
+      dirty = true;
+      say(why(r.error), true);
+      return false;
     }
-    draft = read();
-    byId('saved').textContent = '';
+    Object.assign(base, sent);
+    if (!dirty) say(t('info.saved'));
+    return true;
+  }
+  // Everything typed is safe before another preset takes its place.
+  async function settle() {
+    while (dirty) if (!await store()) return false;
+    return true;
+  }
+  addEventListener('pagehide', () => { if (dirty) fetch('/api/settings', { method:'PUT', keepalive:true, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ presets:{ [mine]:nested(changed()) } }) }); });
+
+  function load(id) {
+    mine = id;
+    disarm();
+    base = stored();
+    for (const k of keys) put(k, base[k]);
+    for (const p of platforms) { cards[p].own.open = !!base[p + '.override']; delete notes[p]; }
+    draft = nested(read());
+    say('');
+    if (naming !== mine) return;
+    naming = null;
+    list();
+    byId('presetName').focus();
+    byId('presetName').select();
+  }
+  // Another window's edits come in field by field, and never over one being changed here.
+  function merge() {
+    const next = stored(), now = read();
+    for (const k of keys) if (now[k] === base[k] && next[k] !== base[k]) {
+      put(k, next[k]);
+      if (k.endsWith('.override') && next[k]) cards[k.split('.')[0]].own.open = true;
+    }
+    base = next;
+    draft = nested(read());
   }
   function list() {
     const { presets } = state.settings;
@@ -117,11 +163,11 @@ export function mountInfo(state) {
     for (const [key, p] of Object.entries(presets)) {
       if (key !== 'manual' && !state.layouts.profiles.some(x => x.id === key)) options.push(new Option(p.name || p.game || key, key));
     }
-    if (!options.some(o => o.value === id())) options.push(new Option(byId('presetName').value || t('info.new.name'), id()));
+    if (!options.some(o => o.value === mine)) options.push(new Option(byId('presetName').value || t('info.new.name'), mine));
     byId('preset').replaceChildren(...options);
-    byId('preset').value = id();
-    byId('presetNameRow').hidden = id() === 'manual' || !!profile();
-    byId('presetDelete').hidden = id() === 'manual' || !presets[id()];
+    byId('preset').value = mine;
+    byId('presetNameRow').hidden = mine === 'manual' || !!profile();
+    byId('presetDelete').hidden = mine === 'manual' || !presets[mine];
   }
 
   function compareLine(box, label, text, className) {
@@ -140,9 +186,9 @@ export function mountInfo(state) {
       // Changed somewhere else since the last update here: "Updated" is no longer true.
       if (differs.length && notes[p] && !notes[p].busy && !notes[p].bad) delete notes[p];
       const note = notes[p];
-      const word = row.off ? 'off' : s.connected === false ? 'offline' : differs.length ? 'change' : 'same';
+      const word = row.off ? 'off' : s.connected === false ? 'offline' : row.issue ? 'issue' : differs.length ? 'change' : 'same';
       c.status.textContent = note?.text || (word === 'same' && !info ? '' : t('st.' + word));
-      c.status.className = 'status ' + (note ? (note.bad ? 'bad' : note.busy ? '' : 'ok') : word === 'change' ? 'warn' : '');
+      c.status.className = 'status ' + (note ? (note.bad ? 'bad' : note.warn ? 'warn' : note.busy ? '' : 'ok') : ['change', 'issue'].includes(word) ? 'warn' : '');
       c.card.classList.toggle('off', row.off);
       const both = v => [v?.category, v?.title].filter(Boolean).join(' · ');
       c.compare.replaceChildren();
@@ -160,7 +206,8 @@ export function mountInfo(state) {
     youtube.disabled = !state.broadcasts.length;
     const ready = state.bot.state === 'online' && state.bot.action === 'ready';
     byId('update').disabled = busy || !ready || !wanted.length;
-    byId('update').textContent = !ready && state.bot.state !== 'online' ? t('ban.offline') : wanted.length === 1 ? t('info.update.1', { platform:wanted[0].platform }) : t(wanted.length ? 'info.update' : 'info.update.0', { n:wanted.length });
+    const fix = !wanted.length && rows(draft).some(r => r.issue && !r.off);
+    byId('update').textContent = !ready && state.bot.state !== 'online' ? t('ban.offline') : fix ? t('info.update.fix') : wanted.length === 1 ? t('info.update.1', { platform:wanted[0].platform }) : t(wanted.length ? 'info.update' : 'info.update.0', { n:wanted.length });
   }
 
   byId('update').onclick = async () => {
@@ -169,7 +216,7 @@ export function mountInfo(state) {
     for (const p of platforms) delete notes[p];
     await store();
     await runUpdate(state, draft, (p, said) => { notes[p] = said; paint(); });
-    if (id() === state.layouts.active) post('handled', { profile:id() });
+    if (mine === state.layouts.active) post('handled', { profile:mine });
     busy = false;
     paint();
   };
@@ -186,44 +233,59 @@ export function mountInfo(state) {
     title.focus();
     edited();
   };
+  const refused = r => { byId('preset').value = mine; toast(t('info.kept', { why:why(r.error) }), 'bad'); };
+  const unsaved = () => { byId('preset').value = mine; toast(t('info.kept', { why:byId('saved').textContent }), 'bad'); };
   byId('preset').onchange = async () => {
     const next = byId('preset').value;
-    await store();
-    for (const p of platforms) delete notes[p];
-    save({ preset:next });
+    if (!await settle()) return unsaved();
+    const r = await save({ preset:next });
+    if (r.error) refused(r);
   };
   byId('presetNew').onclick = async () => {
-    await store();
+    if (!await settle()) return unsaved();
     const next = crypto.randomUUID();
-    await save({ preset:next, presets:{ [next]:{ ...draft, name:t('info.new.name') } } });
-    byId('presetName').focus();
-    byId('presetName').select();
+    naming = next;
+    const r = await save({ preset:next, presets:{ [next]:{ ...draft, name:t('info.new.name') } } });
+    if (r.error) { naming = null; refused(r); }
   };
-  byId('presetDelete').onclick = () => {
+  // The first press asks, and only about the preset that was on screen then.
+  function disarm() {
+    clearTimeout(sureDelete);
+    delete byId('presetDelete').dataset.sure;
+    byId('presetDelete').textContent = t('info.delete');
+  }
+  byId('presetDelete').onclick = async () => {
     const b = byId('presetDelete');
     if (!b.dataset.sure) {
       b.dataset.sure = '1';
-      b.textContent = t('info.delete.sure');
-      clearTimeout(sureDelete);
-      sureDelete = setTimeout(() => { delete b.dataset.sure; b.textContent = t('info.delete'); }, 4000);
+      const name = profile()?.name || byId('presetName').value.trim() || t('info.new.name');
+      b.textContent = t('info.delete.sure', { name:name.length > 30 ? name.slice(0, 29) + '…' : name });
+      sureDelete = setTimeout(disarm, 4000);
       return;
     }
-    dirty = false;
+    disarm();
     clearTimeout(timer);
-    save({ preset:'manual', presets:{ [id()]:null } });
+    const kept = dirty;
+    dirty = false;
+    const r = await save({ preset:'manual', presets:{ [mine]:null } });
+    if (r.error) { dirty = kept; refused(r); }
   };
 
-  let loaded;
-  function sync() {
-    const now = id() + JSON.stringify(currentPreset(state) || null);
-    // Another dock's edits come in, but never over what is being typed here.
-    if (now !== loaded && !dirty && !(loaded?.startsWith(id()) && byId('info').contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox])'))) load();
-    loaded = now;
+  async function sync() {
+    const next = state.settings.preset || 'manual';
+    if (next !== mine) {
+      // Picked in another window: what was typed here is saved first, or stays on screen if it can't be.
+      if (mine && dirty && !await settle()) return list();
+      if ((state.settings.preset || 'manual') !== next) return;
+      dirty = false;
+      load(next);
+    } else merge();
     list();
     paint();
   }
   return {
     words() {
+      disarm();
       for (const p of platforms) {
         const c = cards[p];
         c.categoryRow.firstElementChild.textContent = t('info.category');

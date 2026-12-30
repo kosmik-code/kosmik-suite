@@ -63,9 +63,11 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
   const rows = new Map();
   const maps = {};
   let options = {}, paused = false, unseen = 0, open = null;
+  // An open menu holds the list still, whatever comes in. Closing it goes back to how it was.
+  let held = false;
 
   const notify = () => changed({
-    empty:!feed.querySelector('.line:not([hidden])'), paused, unseen, items:[...rows.values()].map(r => r.m)
+    empty:!feed.querySelector('.line:not([hidden])'), paused:paused && !(held && !unseen), unseen, items:[...rows.values()].map(r => r.m)
   });
   function paint({ row, m }) {
     row.hidden = !visible(m, options);
@@ -88,8 +90,16 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
   function toggle(key) {
     const before = open;
     open = open === key ? null : key;
+    if (open && !before) { held = !paused; paused = true; }
     for (const k of [before, open]) if (rows.has(k)) draw(rows.get(k));
     if (open) rows.get(open).row.scrollIntoView({ block:'nearest' });
+    else release();
+  }
+  function release() {
+    open = null;
+    const back = held;
+    held = false;
+    if (back) pause(false);
   }
   function bottom() { if (!paused) feed.scrollTop = feed.scrollHeight; }
   function pause(value) {
@@ -99,6 +109,7 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
     notify();
   }
   feed.addEventListener('scroll', () => {
+    if (held) return;
     const away = feed.scrollHeight - feed.clientHeight - feed.scrollTop > 32;
     if (away !== paused) pause(away);
   });
@@ -121,6 +132,7 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
       const [key, old] = rows.entries().next().value;
       old.row.remove();
       rows.delete(key);
+      if (key === open) release();
     }
     if (quiet) return;
     if (paused && !item.row.hidden) unseen++;
@@ -128,8 +140,16 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
     notify();
   }
   return {
-    add, pause,
+    add,
+    pause(value) {
+      const key = open;
+      if (!value) { open = null; held = false; }
+      if (!value && rows.has(key)) draw(rows.get(key));
+      pause(value);
+    },
     reset(items) {
+      open = null;
+      held = false;
       rows.clear();
       feed.replaceChildren();
       for (const m of items) add(m, true);
@@ -153,9 +173,11 @@ export function createFeed(feed, { limit = 400, changed = () => {}, label, menu 
     },
     redraw() { for (const item of rows.values()) draw(item); bottom(); },
     filter(next) {
+      // Asked again after every change of settings: the same answer must not move the list.
+      if (JSON.stringify(next) === JSON.stringify(options)) return;
       options = next;
       for (const item of rows.values()) paint(item);
-      pause(false);
+      if (held) notify(); else pause(false);
     }
   };
 }

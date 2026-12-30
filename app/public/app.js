@@ -64,14 +64,24 @@ const attempt = (p) => p.catch((e) => toast(said(e), "bad"));
 
 // ---------------------------------------------------------------- rail
 
+/** Draws a list of the rail only when what it says changed, and leaves the focus on the same button. */
+function draw(box, sig, make) {
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  const id = box.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  box.replaceChildren(...make());
+  if (id) box.querySelector(`[data-id="${id}"]`)?.focus();
+}
+
 function renderRail() {
-  $("#sections").replaceChildren(...SECTIONS.map((id) => {
+  const update = S?.update?.state === "available";
+  draw($("#sections"), JSON.stringify([language(), section, update, S?.parts.map((p) => [p.id, p.state])]), () => SECTIONS.map((id) => {
     const part = S?.parts.find((p) => p.id === id);
     const label = id === "settings" ? t("settings") : t(`part.${id}`);
     const why = part && (part.state === "failed" ? t("state.failedShort") : part.state === "off" ? t("state.offShort") : "");
-    const update = id === "settings" && S?.update?.state === "available";
-    return h("a", { href: `#${id}`, class: [id === section && "active", part?.state === "off" && "off"].filter(Boolean).join(" "), "aria-current": id === section ? "page" : null, title: why ? `${label}: ${why}` : label },
-      icon(id), h("span", { text: label }), part?.state === "failed" || update ? h("i", { class: "mark", ...(update ? { style: "background:var(--accent)" } : {}) }) : null);
+    const news = id === "settings" && update;
+    return h("a", { href: `#${id}`, "data-id": id, class: [id === section && "active", part?.state === "off" && "off"].filter(Boolean).join(" "), "aria-current": id === section ? "page" : null, title: why ? `${label}: ${why}` : label },
+      icon(id), h("span", { text: label }), part?.state === "failed" || news ? h("i", { class: "mark", ...(news ? { style: "background:var(--accent)" } : {}) }) : null);
   }));
   $("#sections").setAttribute("aria-label", t("sections"));
 
@@ -84,9 +94,10 @@ function renderRail() {
   const bot = !S ? null : S.bot == null ? ["", t("sig.off"), "settings"] : S.bot === "online" ? ["ok", t("sig.connected"), "control"]
     : S.bot === "connecting" ? ["warn", t("sig.connecting"), "control"]
     : [["auth", "denied"].includes(S.bot) ? "bad" : "", t(has(`bot.${S.bot}`) ? `bot.${S.bot}` : "bot.offline"), "control"];
-  $("#signals").replaceChildren(...[["obs", obs], ["discord", discord], ["bot", bot]].map(([id, s]) => {
+  const signals = [["obs", obs], ["discord", discord], ["bot", bot]];
+  draw($("#signals"), JSON.stringify([language(), signals]), () => signals.map(([id, s]) => {
     const [tone, text, to] = s ?? ["", "", ""];
-    return h("button", { type: "button", class: `tone-${tone}`, title: `${t(`sig.${id}`)}: ${text}`, onclick: () => go(to || "settings") },
+    return h("button", { type: "button", "data-id": id, class: `tone-${tone}`, title: `${t(`sig.${id}`)}: ${text}`, onclick: () => go(to || "settings") },
       h("i"), h("b", { text: t(`sig.${id}`) }), h("small", { text }));
   }));
   $("#signals").setAttribute("aria-label", t("signals"));
@@ -110,9 +121,20 @@ addEventListener("message", (e) => {
   const from = Object.keys(frames).find((id) => frames[id].contentWindow === e.source);
   if (!from) return;
   if (e.data?.type === "kosmik:go" && SECTIONS.includes(e.data.to)) go(e.data.to);
-  // The program keeps the window while Voice has edits that aren't saved.
-  if (e.data?.type === "kosmik:dirty" && from === "voice") fetch("/api/dirty", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dirty: e.data.dirty === true }) }).catch(() => {});
+  // The program keeps the window while a page has edits that aren't saved.
+  if (e.data?.type === "kosmik:dirty") {
+    if (e.data.dirty === true) unsaved.add(from); else unsaved.delete(from);
+    tellUnsaved();
+  }
 });
+const unsaved = new Set();
+let told = null; // what the program was last told
+function tellUnsaved() {
+  const parts = [...unsaved], now = parts.join();
+  if (now === told) return;
+  told = now;
+  fetch("/api/dirty", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ parts }) }).catch(() => { told = null; });
+}
 
 /** Instead of a page: the part is off, on its way, or couldn't start. */
 function waiting(part) {
@@ -137,9 +159,10 @@ let formErrors = {};
 
 function obsCard() {
   const info = S.obsInfo;
-  const v = form ?? { mode: info.mode, host: info.host, port: info.mode === "manual" ? info.port : info.detected?.port ?? info.port, password: "", clear: false };
+  const shown = { mode: info.mode, host: info.host, port: info.mode === "manual" ? info.port : info.detected?.port ?? info.port, password: "", clear: false };
+  const v = { ...shown, ...form };
   const edit = (k) => (e) => {
-    form = { ...v, ...form, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value };
+    form = { ...shown, ...form, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value };
     if (k === "mode") renderStage(true);
   };
   const fixed = info.source === "env";
@@ -151,6 +174,7 @@ function obsCard() {
     class: "card", id: "obs", autocomplete: "off", novalidate: true,
     onsubmit: async (e) => {
       e.preventDefault();
+      const sent = form, v = { ...shown, ...form }; // what is typed by now, not what was there when this was drawn
       const body = v.mode === "manual" ? { mode: "manual", host: String(v.host).trim(), port: Number(v.port) || 0 } : { mode: "auto" };
       if (v.mode === "manual" && v.password) body.password = v.password;
       else if (v.mode === "manual" && v.clear) body.clearPassword = true;
@@ -158,7 +182,7 @@ function obsCard() {
       e.submitter.disabled = true;
       try {
         await api("/api/obs", "PUT", body);
-        form = null;
+        if (form === sent) form = null;
         toast(S.obs.state === "connected" ? t("obs.on", { url: S.obsInfo.url }) : t(`obs.${S.obs.why ?? "obs_closed"}`), S.obs.state === "connected" ? "ok" : "bad");
       } catch (x) {
         if (x.fields) for (const f of x.fields) formErrors[f.field] = true;
@@ -230,6 +254,7 @@ async function setKey(id, key) {
     else toast(t(has(`hk.err.${e.code}`) ? `hk.err.${e.code}` : "hk.err.failed"), "bad");
   }
   renderStage(true);
+  if (!listening) $(`[data-change="${CSS.escape(id)}"]`)?.focus();
 }
 addEventListener("keydown", (e) => {
   if (!listening) return;
@@ -253,13 +278,14 @@ function hotkeysCard() {
     for (const k of keys) {
       const now = listening === k.id;
       const why = now ? refused : k.error;
+      const name = k.label != null ? t("hk.layout", { name: k.label }) : t(`hk.${k.id}`);
       rows.push(h("div", {},
-        h("span", { class: "grow", text: k.label != null ? t("hk.layout", { name: k.label }) : t(`hk.${k.id}`) }),
+        h("span", { class: "grow", text: name }),
         now ? h("span", { class: "keys listening", id: "listening", tabindex: "-1", role: "status", text: t("hk.press") }) : h("span", { class: "keys" }, k.key ? caps(k.key) : t("hk.none")),
         now ? h("button", { type: "button", class: "small", text: t("hk.cancel"), onclick: stopListening })
-          : h("button", { type: "button", class: "small", "data-change": k.id, disabled: listening != null, text: t("hk.change"), onclick: () => listen(k.id) }),
-        !now && k.key ? h("button", { type: "button", class: "small off", text: "×", title: t("hk.off"), "aria-label": t("hk.offFor", { name: k.label != null ? t("hk.layout", { name: k.label }) : t(`hk.${k.id}`) }), onclick: () => setKey(k.id, "") }) : null,
-        !now && !k.key && k.default ? h("button", { type: "button", class: "small", text: t("hk.default", { key: k.default }), onclick: () => setKey(k.id, k.default) }) : null,
+          : h("button", { type: "button", class: "small", "data-change": k.id, "aria-label": t("hk.changeFor", { name }), disabled: listening != null, text: t("hk.change"), onclick: () => listen(k.id) }),
+        !now && k.key ? h("button", { type: "button", class: "small off", text: "×", title: t("hk.off"), "aria-label": t("hk.offFor", { name }), onclick: () => setKey(k.id, "") }) : null,
+        !now && !k.key && k.default ? h("button", { type: "button", class: "small", text: t("hk.default", { key: k.default }), "aria-label": t("hk.defaultFor", { key: k.default, name }), onclick: () => setKey(k.id, k.default) }) : null,
         why ? h("p", { class: "tone-bad", text: t(has(`hk.err.${why}`) ? `hk.err.${why}` : "hk.err.failed") }) : null));
     }
   }
@@ -321,6 +347,8 @@ function oldCard() {
 /** New settings: pages opened before show old ones. */
 function reloadFrames() {
   for (const id of Object.keys(frames)) { frames[id].remove(); delete frames[id]; }
+  unsaved.clear();
+  tellUnsaved();
   drawn = "";
 }
 
@@ -440,16 +468,23 @@ function apply(next) {
   renderStage();
 }
 
+/** Before the program answers for the first time. The page takes this place as soon as it does. */
+function opening(text) {
+  $("#stage").replaceChildren(h("div", { class: "wait", role: "status" }, h("h2", { text: "Kosmik Suite" }), h("p", { text })));
+}
+
 async function poll() {
   try {
     const r = await fetch("/api/state", { signal: AbortSignal.timeout(6000) });
     if (!r.ok) throw new Error();
     apply(await r.json());
   } catch {
-    if (S) toast(t("offline"), "bad");
+    if (S) toast(t("offline"), "bad"); else opening(t("noAnswer"));
   }
   setTimeout(poll, document.hidden ? 5000 : 1500);
 }
 
 setLanguage(language());
+renderRail();
+opening(t("state.starting"));
 poll();

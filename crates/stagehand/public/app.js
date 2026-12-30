@@ -137,7 +137,11 @@ function apply(state, force = false) {
   renderHooks(force);
   renderCheck(force);
   if (force) renderEdit();
+  KosmikUI.tell({ type: "kosmik:dirty", dirty: unsaved() }); // the window keeps this page while there are edits
 }
+
+const unsaved = () => pageDrafts.size > 0 || settingsDraft != null || editChanged()
+  || (profileMode === "new" ? profileName.trim() !== "" : profileMode === "rename" && profileName !== activeProfile(S.config).name);
 
 // ---------------------------------------------------------------- server errors
 
@@ -609,7 +613,7 @@ $("#add-program").addEventListener("click", (e) => {
   showProgramDialog(e.currentTarget);
   void loadPresets();
 });
-$("#close-program-dialog").addEventListener("click", closeEdit);
+$("#close-program-dialog").addEventListener("click", () => closeEdit());
 programDialog.addEventListener("cancel", (e) => {
   e.preventDefault();
   closeEdit();
@@ -902,7 +906,7 @@ async function deleteApp(a) {
   if (!await KosmikUI.ask(t("programs.confirmDelete", { name: a.name }))) return;
   try {
     await api(`/api/apps/${enc(a.id)}`, "DELETE");
-    if (editing?.id === a.id) closeEdit();
+    if (editing?.id === a.id) closeEdit(true);
     toast(t("programs.deleted", { name: a.name }));
   } catch (e) {
     fail(e);
@@ -933,7 +937,7 @@ const APP_FIELDS = ["name", "path", "cwd", "args", "window", "enabled", "wait.ki
 function openEdit(id, trigger) {
   const a = S.config.apps.find((x) => x.id === id);
   if (!a) return;
-  editing = { id, name: a.name, draft: structuredClone(a), errors: [] };
+  editing = { id, name: a.name, draft: structuredClone(a), start: JSON.stringify(a), errors: [] };
   showProgramDialog(trigger);
 }
 
@@ -942,7 +946,7 @@ function openNew(preset) {
   if (preset) Object.assign(draft, {
     name: preset.name, path: preset.found_path ?? "", wait: structuredClone(preset.wait), open_url: preset.open_url,
   });
-  editing = { id: null, name: draft.name, draft, errors: [] };
+  editing = { id: null, name: draft.name, draft, start: JSON.stringify(draft), errors: [] };
   renderEdit();
   $(preset && !draft.path ? "#f-path" : "#f-name").focus();
 }
@@ -954,8 +958,21 @@ function showProgramDialog(trigger) {
   (editing ? $("#f-name") : $("#add [data-key='add-custom']")).focus();
 }
 
-function closeEdit() {
-  if (savingProgram) return;
+/** Nothing typed is thrown away without asking, unless it was just saved or its program is gone. */
+const editChanged = () => editing != null && JSON.stringify(editing.draft) !== editing.start;
+let askingClose = false;
+async function closeEdit(sure = false) {
+  if (savingProgram || askingClose) return;
+  if (!sure && editChanged()) {
+    askingClose = true;
+    const go = await KosmikUI.ask(t("edit.discard"));
+    askingClose = false;
+    if (!go || savingProgram) {
+      // A second Escape in a row closes the dialog whatever the page says: bring it back with what was typed.
+      if (editing && !programDialog.open) programDialog.showModal();
+      return;
+    }
+  }
   editing = null;
   programDialog.close();
   $("#edit").replaceChildren();
@@ -1045,7 +1062,7 @@ async function saveEdit() {
     else await api("/api/apps", "POST", body);
     toast(t("edit.saved", { name: body.name }));
     savingProgram = false;
-    closeEdit();
+    closeEdit(true);
   } catch (e) {
     if (!e.data?.errors) return fail(e);
     editing.errors = e.data.errors;

@@ -130,7 +130,7 @@ pub fn hide(app: &AppHandle) {
                 return;
             }
             // Edits that aren't saved live in the page: it stays until they are.
-            if !suite.dirty() {
+            if suite.dirty().is_empty() {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.destroy();
                 }

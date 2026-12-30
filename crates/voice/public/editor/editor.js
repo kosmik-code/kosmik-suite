@@ -145,17 +145,25 @@ function toast(text, tone = "ok") {
   toast.timer = setTimeout(() => (box.hidden = true), tone === "ok" ? 3500 : 7000);
 }
 
+/** True when it was copied. When it can't be, the address is left selected to copy it by hand. */
 async function copyText(text, message = t("ed.copied")) {
+  let done = true;
   try {
     await navigator.clipboard.writeText(text);
   } catch {
     const ta = h("textarea", { value: text });
     document.body.append(ta);
     ta.select();
-    document.execCommand("copy");
+    done = document.execCommand("copy");
     ta.remove();
   }
-  if (message) toast(message);
+  if (!done) {
+    const shown = [...document.querySelectorAll(".url-row input")].find((i) => i.value === text);
+    for (let box = shown?.closest("details:not([open])"); box; box = shown.closest("details:not([open])")) box.open = true;
+    shown?.focus();
+    toast(shown ? t("ed.copyFailed") : t("ed.copyFailedUrl", { url: text }), "bad");
+  } else if (message) toast(message);
+  return done;
 }
 
 const clone = (v) => structuredClone(v);
@@ -250,17 +258,26 @@ function change(fn) {
 async function save() {
   if (!dirty()) return;
   $("#save").disabled = true;
+  const sent = clone(S.draft);
   let r;
   try {
-    r = await api("/api/config", { method: "PUT", body: S.draft });
+    r = await api("/api/config", { method: "PUT", body: sent });
   } catch {
     toast(t("ed.save.offline"), "bad");
     refreshChrome();
     return;
   }
   if (r.ok) {
-    setBase(r.data);
     S.errors = { fields: {}, summary: [] };
+    if (isDirty(sent, S.draft)) {
+      // Changed again while it was being saved: that stays on screen, still to be saved.
+      S.base = clone(r.data);
+      S.remote = null;
+      toast(t("ed.save.more"), "warn");
+      refreshChrome();
+      return;
+    }
+    setBase(r.data);
     toast(t("ed.save.ok"));
     render();
   } else if (r.status === 400 && r.data?.errors) {
@@ -943,7 +960,7 @@ function urlRow(label, url) {
 async function copyForObs(pr) {
   const o = obsSetup(pr, location.origin, S.draft);
   const saved = S.base.presets.some((p) => p.id === pr.id);
-  await copyText(o.url, null);
+  if (!await copyText(o.url, null)) return;
   if (saved) setFlag("obsCopied", true);
   if (saved) toast(t("ed.obs.copiedSaved", { width: o.width, height: o.height }));
   else toast(t("ed.obs.copiedUnsaved", { width: o.width, height: o.height }), "warn");

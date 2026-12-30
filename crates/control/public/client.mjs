@@ -18,7 +18,6 @@ export function connect({ change = () => {}, item = () => {}, remove = () => {},
         change('hello', state);
       } else if (m.t === 'item') item(m.item, state);
       else if (m.t === 'remove') remove(m.keys, m.why, state);
-      else if (m.t === 'clear') change('clear', state);
       else if (m.t === 'done') change('done', state, m);
       else if (m.t === 'password') { state.hasPassword = m.saved; change('password', state); }
       else if (m.t === 'emotes') { state.emotes[m.source] = m.sets; change('emotes', state, m); }

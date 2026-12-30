@@ -37,8 +37,15 @@ export function mountLive(state, go, panes) {
   // ---------- chat ----------
   function report(result, done, m) {
     if (!result.error) return toast(done);
-    toast(m ? t('failed.moderate', { platform:m.source, why:why(result.error) }) : why(result.error), 'bad');
+    toast(m ? t('failed.moderate', { platform:m.source, why:why(result.error) }) : t('failed.action', { why:why(result.error) }), 'bad');
   }
+  // A button that shows its own result only has to speak up when it failed. True when it worked.
+  async function tried(request) {
+    const { error } = await request;
+    if (error) toast(t('failed.action', { why:why(error) }), 'bad');
+    return !error;
+  }
+  const hideChat = hidden => tried(post('hide-chat', { hidden }));
   async function moderate(m, act) {
     report(await post('moderate', { key:m.key, act }), t('done.' + act, { name:m.author }), act === 'hide' ? null : m);
   }
@@ -50,7 +57,7 @@ export function mountLive(state, go, panes) {
       return b;
     };
     if (m.kind === 'event') {
-      add(m.done ? 'act.undone' : 'act.thanked', () => post('done', { key:m.key, done:!m.done }));
+      add(m.done ? 'act.undone' : 'act.thanked', () => tried(post('done', { key:m.key, done:!m.done })));
       if (m.type === 'raid' && m.source === 'Twitch' && m.login) add('act.shoutout', () => shoutout(m));
       if (m.text) add('act.show', () => feature(m));
       if (state.live.alertPages) add('act.alert', async () => report(await post('alert', { do:'again', key:m.key }), t('done.alert')));
@@ -59,7 +66,7 @@ export function mountLive(state, go, panes) {
     if (m.removed) return row;
     add('act.reply', () => startReply(m), 'primary');
     add('act.show', () => feature(m));
-    add(m.done ? 'act.undone' : 'act.done', () => post('done', { key:m.key, done:!m.done }));
+    add(m.done ? 'act.undone' : 'act.done', () => tried(post('done', { key:m.key, done:!m.done })));
     if (m.source === 'YouTube') add('act.hide', () => moderate(m, 'hide'));
     else add('act.delete', () => moderate(m, 'delete'));
     if (!m.own) {
@@ -99,7 +106,10 @@ export function mountLive(state, go, panes) {
   });
   activity.filter({ tab:'events' });
   const both = (name, ...args) => { feed[name](...args); activity[name](...args); };
-  const fill = () => { feed.reset(state.items); activity.reset(state.items.filter(m => m.kind === 'event')); };
+  // "Clear chat here" is for this list alone: the activity and the stream keep theirs.
+  let cleared = 0;
+  try { cleared = Number(localStorage.getItem('kosmik.cleared')) || 0; } catch { /* This visit only. */ }
+  const fill = () => { feed.reset(state.items.filter(m => m.at > cleared)); activity.reset(state.items.filter(m => m.kind === 'event')); };
   byId('resume').onclick = () => feed.pause(false);
   activityResume.onclick = () => activity.pause(false);
 
@@ -141,15 +151,21 @@ export function mountLive(state, go, panes) {
   };
   byId('query').oninput = filter;
   byId('toAnswer').onclick = () => { waiting = !waiting; filter(); };
-  byId('optCommands').onchange = e => save({ chat:{ commands:e.target.checked } });
-  byId('optHighlight').onchange = e => save({ chat:{ highlight:e.target.value.trim() } });
-  byId('optIgnore').onchange = e => save({ chat:{ ignore:e.target.value.split(',').map(s => s.trim()).filter(Boolean) } });
-  byId('clear').onclick = () => post('clear');
+  byId('optCommands').onchange = e => tried(save({ chat:{ commands:e.target.checked } }));
+  byId('optHighlight').onchange = e => tried(save({ chat:{ highlight:e.target.value.trim() } }));
+  byId('optIgnore').onchange = e => tried(save({ chat:{ ignore:e.target.value.split(',').map(s => s.trim()).filter(Boolean) } }));
+  byId('clear').onclick = () => {
+    cleared = Math.max(Date.now(), ...state.items.map(m => m.at));
+    try { localStorage.setItem('kosmik.cleared', cleared); } catch { /* This visit only. */ }
+    feed.reset([]);
+    toast(t('done.clear'));
+  };
 
   // ---------- writing ----------
   for (const p of platforms) {
     const b = button('', () => {
-      if (reply) stopReply();
+      // From here it is a message like any other, to the chats that are lit plus or minus this one.
+      if (reply) { targets = new Set([reply.source]); reply = null; }
       if (targets.has(p)) targets.delete(p); else targets.add(p);
       composer();
     }, 'target');
@@ -254,7 +270,7 @@ export function mountLive(state, go, panes) {
     const { topic } = state.settings.overlays;
     const text = byId('topicText').value.trim();
     if (!text && !topic.show) return byId('topicText').focus();
-    await save({ overlays:{ topic:{ text, show:!topic.show || text !== topic.text } } });
+    await tried(save({ overlays:{ topic:{ text, show:!topic.show || text !== topic.text } } }));
   };
   byId('topicText').onkeydown = e => { if (e.key === 'Enter') byId('topicShow').click(); };
   byId('topicText').oninput = topicButton;
@@ -264,10 +280,9 @@ export function mountLive(state, go, panes) {
     byId('topicShow').textContent = t(off ? 'topic.hide' : topic.show ? 'topic.change' : 'topic.show');
     byId('topicShow').classList.toggle('primary', !off);
   }
-  const saveCounters = list => save({ overlays:{ counters:list } });
+  const saveCounters = list => tried(save({ overlays:{ counters:list } }));
   byId('counterAdd').onclick = async () => {
-    await saveCounters([...state.settings.overlays.counters, { id:crypto.randomUUID(), name:'', value:0, show:true }]);
-    byId('counters').lastElementChild?.querySelector('input').focus();
+    if (await saveCounters([...state.settings.overlays.counters, { id:crypto.randomUUID(), name:'', value:0, show:true }])) byId('counters').lastElementChild?.querySelector('input').focus();
   };
   function counters() {
     const box = byId('counters'), list = state.settings.overlays.counters;
@@ -278,10 +293,10 @@ export function mountLive(state, go, panes) {
       const name = element('input');
       name.maxLength = 40;
       name.onchange = () => saveCounters(state.settings.overlays.counters.map(x => x.id === c.id ? { ...x, name:name.value.trim() } : x));
-      const step = by => button(by > 0 ? '+' : '−', () => post('count', { id:c.id, by }), 'step');
+      const step = by => button(by > 0 ? '+' : '−', () => tried(post('count', { id:c.id, by })), 'step');
       const less = step(-1), plus = step(1);
       const eye = button('', () => saveCounters(state.settings.overlays.counters.map(x => x.id === c.id ? { ...x, show:!x.show } : x)), 'small eye');
-      const zero = button('0', () => post('count', { id:c.id, to:0 }), 'small zero');
+      const zero = button('0', () => tried(post('count', { id:c.id, to:0 })), 'small zero');
       const gone = button('×', () => saveCounters(state.settings.overlays.counters.filter(x => x.id !== c.id)), 'small gone');
       row.append(name, less, element('b', '', 'num'), plus, eye, zero, gone);
       return row;
@@ -301,7 +316,7 @@ export function mountLive(state, go, panes) {
   function goals() {
     const all = state.settings.overlays.goal, list = ['follow', 'sub', 'custom'].filter(g => all[g].show), box = byId('goals');
     if ([...box.children].map(r => r.dataset.id).join() !== list.join()) box.replaceChildren(...list.map(id => {
-      const row = element('div', '', 'goal-line'), step = by => button(by > 0 ? '+' : '−', () => post('count', { goal:id, by }), 'step');
+      const row = element('div', '', 'goal-line'), step = by => button(by > 0 ? '+' : '−', () => tried(post('count', { goal:id, by })), 'step');
       row.dataset.id = id;
       row.append(element('span'), step(-1), element('b', '', 'num'), step(1));
       return row;
@@ -313,7 +328,7 @@ export function mountLive(state, go, panes) {
       for (const [b, key] of [[less, 'counter.less'], [plus, 'counter.more']]) { b.title = t(key); b.setAttribute('aria-label', name.textContent + ': ' + t(key)); }
     }
   }
-  byId('pauseAlerts').onclick = () => post('alert', { do:'pause', on:!state.live.alertsPaused });
+  byId('pauseAlerts').onclick = () => tried(post('alert', { do:'pause', on:!state.live.alertsPaused }));
   byId('creditsGo').onclick = async () => {
     const r = await post('credits', { show:!state.live.credits });
     if (r.error) toast(why(r.error), 'warn');
@@ -326,7 +341,7 @@ export function mountLive(state, go, panes) {
     toast(t('moment.saved') + ' ' + (r.error ? t('moment.local', { why:why(r.error) })
       : [r.marker && t('moment.marker'), r.clip && t('moment.clip')].filter(Boolean).join(' ')), r.error ? 'warn' : 'ok');
   };
-  byId('hideChat').onclick = () => post('hide-chat', { hidden:!state.live.chatHidden });
+  byId('hideChat').onclick = () => hideChat(!state.live.chatHidden);
 
   for (let i = 1; i <= 5; i++) byId('pollOptions').append(element('input', '', 'option'));
   byId('pollStart').onclick = async () => {
@@ -335,9 +350,9 @@ export function mountLive(state, go, panes) {
     if (r.error) return toast(why(r.error), 'bad');
     closePanel('poll');
   };
-  const timer = body => post('timer', { screen:byId('timerScreen').value, ...body });
+  const timer = body => tried(post('timer', { screen:byId('timerScreen').value, ...body }));
   byId('raidStop').onclick = async () => report(await post('twitch', { do:'unraid' }), t('done.unraid'));
-  byId('clips').onchange = e => save({ clip:e.target.checked });
+  byId('clips').onchange = async e => { if (!await tried(save({ clip:e.target.checked }))) byId('clips').checked = state.settings.clip; };
 
   function moments() {
     const box = byId('moments');
@@ -351,7 +366,7 @@ export function mountLive(state, go, panes) {
       note.value = m.note;
       note.placeholder = m.game || '…';
       note.setAttribute('aria-label', stamp(m));
-      note.onchange = () => save({ moments:state.settings.moments.map(x => x.at === m.at ? { ...x, note:note.value } : x) });
+      note.onchange = () => tried(save({ moments:state.settings.moments.map(x => x.at === m.at ? { ...x, note:note.value } : x) }));
       row.append(element('time', stamp(m), 'num'), note);
       if (/^https:\/\//.test(m.clip)) {
         const a = element('a', t('moment.open'));
@@ -362,7 +377,7 @@ export function mountLive(state, go, panes) {
     }
     const actions = element('div', '', 'row');
     const copyAll = button(t('moment.copy'), () => copy([...list].reverse().map(m => [stamp(m), m.note || m.game, m.clip].filter(Boolean).join(' ')).join('\n'), copyAll, t('copied'), t('copy.failed')), 'small');
-    const clear = sure(button(t('moment.clear'), null, 'small'), () => t('moment.clear.sure'), () => save({ moments:[] }));
+    const clear = sure(button(t('moment.clear'), null, 'small'), () => t('moment.clear.sure'), () => tried(save({ moments:[] })));
     actions.append(copyAll, clear);
     box.append(actions);
   }
@@ -417,8 +432,8 @@ export function mountLive(state, go, panes) {
   async function accept(s) {
     updating = s.name;
     banners();
+    if (!await tried(save({ preset:s.id }))) { updating = ''; return banners(); }
     post('handled', { profile:s.id });
-    await save({ preset:s.id });
     const results = await runUpdate(state, s.preset);
     updating = '';
     const bad = results.filter(r => r.error);
@@ -435,42 +450,42 @@ export function mountLive(state, go, panes) {
     if (['offline', 'auth', 'denied'].includes(bot.state)) add('bot', t('ban.' + bot.state), 'warn', [[t('ban.open'), () => go('setup')]]);
     else if (bot.state === 'online' && ['missing', 'multiple', 'denied', 'silent'].includes(bot.action)) add('action', t('ban.action'), 'warn', [[t('ban.open'), () => go('setup')]]);
     else if (bot.action === 'ready' && bot.actionVersion < bot.latest) add('old', t('ban.old'), 'warn', [[t('ban.open'), () => go('setup')]]);
-    if (state.live.chatHidden) add('chat', t('ban.chat'), 'bad', [[t('tool.show'), () => post('hide-chat', { hidden:false })]]);
+    if (state.live.chatHidden) add('chat', t('ban.chat'), 'bad', [[t('tool.show'), () => hideChat(false)]]);
     for (const p of dropped) add('drop' + p, t('ban.dropped', { platform:p }), 'bad');
     if (updating) add('updating', t('ban.updating', { name:updating }), 'ok');
     else if (bot.state === 'online' && bot.action === 'ready') {
       const s = suggestion();
-      const later = [t('ban.later'), () => post('handled', { profile:s.id })];
+      const later = [t('ban.later'), () => tried(post('handled', { profile:s.id }))];
       if (s?.preset) add('suggest' + s.id, t('ban.suggest', { name:s.name, where:s.rows.map(r => r.platform).join(', ') }), 'ok', [[t('ban.update'), () => accept(s), true], later]);
-      else if (s) add('new' + s.id, t('ban.suggest.new', { name:s.name }), 'ok', [[t('ban.setup'), () => { save({ preset:s.id }); go('info'); }, true], later]);
+      else if (s) add('new' + s.id, t('ban.suggest.new', { name:s.name }), 'ok', [[t('ban.setup'), async () => { if (await tried(save({ preset:s.id }))) go('info'); }, true], later]);
       if (state.broadcasts.length > 1 && !state.live.broadcast) add('broadcast', t('ban.broadcast'), 'warn', [[t('ban.choose'), () => go('info')]]);
     }
     for (const m of state.items) {
       if (m.type === 'raid' && !m.done && Date.now() - m.at < 600000) {
         add('raid' + m.key, t('ban.raid', { name:m.author, n:m.count ?? '?' }), 'ok', [
-          ...(m.source === 'Twitch' && m.login ? [[t('act.shoutout'), () => shoutout(m), true]] : []), [t('act.done'), () => post('done', { key:m.key })]]);
+          ...(m.source === 'Twitch' && m.login ? [[t('act.shoutout'), () => shoutout(m), true]] : []), [t('act.done'), () => tried(post('done', { key:m.key }))]]);
       }
     }
     const f = state.live.featured;
     if (f) add('feat' + f.shownAt + f.until, t('ban.featured', { name:f.item.author }), 'live', [
-      [t('ban.hide'), () => post('feature', { key:null })], ...(f.until && f.item.key !== 'sample' ? [[t('ban.pin'), () => post('feature', { key:f.item.key, seconds:0 })]] : [])], f.until);
+      [t('ban.hide'), () => tried(post('feature', { key:null }))], ...(f.until && f.item.key !== 'sample' ? [[t('ban.pin'), () => tried(post('feature', { key:f.item.key, seconds:0 }))]] : [])], f.until);
     const { alert, alertsWaiting:more, alertsPaused } = state.live;
     if (state.live.alertPages && (alert || alertsPaused)) add('alert' + alert?.shownAt + more + alertsPaused, [alertsPaused ? t('ban.alerts.paused') : t('ban.alert', { name:alert.item.author || t('someone') }), more && t('ban.alerts.more', { n:more })].filter(Boolean).join(' · '), alertsPaused ? 'warn' : 'live', [
-      ...(alert ? [[t('ban.skip'), () => post('alert', { do:'skip' })]] : []), ...(alertsPaused ? [[t('ban.resume'), () => post('alert', { do:'pause', on:false }), true]] : []),
-      ...(more ? [[t('ban.empty'), () => post('alert', { do:'empty' })]] : [])]);
+      ...(alert ? [[t('ban.skip'), () => tried(post('alert', { do:'skip' }))]] : []), ...(alertsPaused ? [[t('ban.resume'), () => tried(post('alert', { do:'pause', on:false })), true]] : []),
+      ...(more ? [[t('ban.empty'), () => tried(post('alert', { do:'empty' }))]] : [])]);
     const poll = state.live.poll;
-    if (poll) {
+    if (poll?.options) {
       const tallies = poll.options.map((o, i) => (i + 1) + ' ' + o.text + ' (' + o.votes + ')').join(' · ');
       add('poll' + poll.phase + tallies, t('poll.' + poll.phase) + ': ' + tallies, 'live',
-        [poll.phase === 'done' ? [t('poll.hide'), () => post('poll', { do:'hide' })] : [t('poll.end'), () => post('poll', { do:'end' })]], poll.phase === 'open' ? poll.endsAt : null);
+        [poll.phase === 'done' ? [t('poll.hide'), () => tried(post('poll', { do:'hide' }))] : [t('poll.end'), () => tried(post('poll', { do:'end' }))]], poll.phase === 'open' ? poll.endsAt : null);
     }
     if (state.live.ad?.until > Date.now()) add('ad' + state.live.ad.until, t('ban.ad', { time:'' }).replace(/\s+\S*$/, ''), 'warn', [], state.live.ad.until);
-    if (state.live.samples) add('samples', t('obs.samples'), 'warn', [[t('obs.samples.end'), () => post('obs', { do:'samples', on:false })]], state.live.samples);
-    if (state.live.credits) add('credits', t('credits.on'), 'live', [[t('ban.hide'), () => post('credits', { show:false })]], state.live.credits.until);
-    if (state.settings.overlays.topic.show && (!together() || !open.includes('topic') || !panes.showing('tools'))) add('topic' + state.settings.overlays.topic.text, t('ov.topic') + ': ' + state.settings.overlays.topic.text, 'live', [[t('topic.hide'), () => save({ overlays:{ topic:{ show:false } } })]]);
+    if (state.live.samples) add('samples', t('obs.samples'), 'warn', [[t('obs.samples.end'), () => tried(post('obs', { do:'samples', on:false }))]], state.live.samples);
+    if (state.live.credits) add('credits', t('credits.on'), 'live', [[t('ban.hide'), () => tried(post('credits', { show:false }))]], state.live.credits.until);
+    if (state.settings.overlays.topic.show && (!together() || !open.includes('topic') || !panes.showing('tools'))) add('topic' + state.settings.overlays.topic.text, t('ov.topic') + ': ' + state.settings.overlays.topic.text, 'live', [[t('topic.hide'), () => tried(save({ overlays:{ topic:{ show:false } } }))]]);
     for (const s of timers) {
       const until = state.live.timers[s];
-      if (until > Date.now()) add('timer' + s + until, t('screen.' + s), 'live', [[t('timer.add'), () => post('timer', { screen:s, add:60 })], [t('timer.clear'), () => post('timer', { screen:s })]], until);
+      if (until > Date.now()) add('timer' + s + until, t('screen.' + s), 'live', [[t('timer.add'), () => tried(post('timer', { screen:s, add:60 }))], [t('timer.clear'), () => tried(post('timer', { screen:s }))]], until);
     }
     const signature = list.map(b => b.id + b.text).join('|');
     const box = byId('banners');
@@ -528,7 +543,7 @@ export function mountLive(state, go, panes) {
       byId('timerScreen').replaceChildren(...timers.map(s => new Option(t('screen.' + s), s)));
       byId('timerScreen').value = screen;
       byId('timerButtons').replaceChildren(
-        ...[5, 10, 15].map(n => button(t('timer.minutes', { n }), async () => { await timer({ seconds:n * 60 }); closePanel('timer'); }, 'small')),
+        ...[5, 10, 15].map(n => button(t('timer.minutes', { n }), async () => { if (await timer({ seconds:n * 60 })) closePanel('timer'); }, 'small')),
         button(t('timer.add'), () => timer({ add:60 }), 'small'), button(t('timer.clear'), () => timer({}), 'small'));
       byId('ads').replaceChildren(...[30, 60, 90, 180].map(n => sure(button(t('poll.seconds', { n }), null, 'small'), () => t('twitch.ad.sure', { n }),
         async () => report(await post('twitch', { do:'ad', seconds:n }), t('done.ad')))));
@@ -555,7 +570,7 @@ export function mountLive(state, go, panes) {
         if (m) m.done = detail.done;
         both('done', detail.key, detail.done);
         banners();
-      } else if (what === 'clear') { state.items = []; fill(); banners(); }
+      }
       else banners();
     },
     item(m) {
@@ -564,7 +579,8 @@ export function mountLive(state, go, panes) {
       // A busy chat doesn't push the activity out, as in the program.
       if (state.items.length > 500) state.items.splice(Math.max(0, state.items.findIndex(i => i.kind !== 'event')), 1);
       seen[m.source] = Date.now();
-      feed.add(m);
+      // News about a message that was cleared here doesn't bring it back.
+      if (at < 0 || m.at > cleared) feed.add(m);
       if (m.kind === 'event') activity.add(m);
       if (m.type === 'raid') banners();
     },

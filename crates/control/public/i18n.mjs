@@ -18,6 +18,9 @@ const EN = {
 
   'act.reply':'Reply', 'act.show':'Show on stream', 'act.done':'Done', 'act.undone':'Not done', 'act.hide':'Hide on stream', 'act.delete':'Delete', 'act.timeout':'Timeout 10 min', 'act.ban':'Ban', 'act.ban.sure':'Ban {name}?', 'act.shoutout':'Shout out', 'act.thanked':'Thanked',
   'done.delete':'Message deleted', 'done.timeout':'{name} is timed out for 10 minutes', 'done.ban':'{name} is banned', 'done.hide':'Hidden on stream', 'done.shoutout':'Shoutout sent to {name}',
+  'failed.action':'That didn\'t happen: {why}', 'done.clear':'Cleared here only. The activity and the chat on stream stay as they were.',
+  'info.delete.sure':'Delete “{name}”?', 'info.kept':'Nothing was changed: {why}', 'info.update.fix':'Fix the title first', 'st.issue':'Check the title', 'st.partial':'Category updated. The title wasn\'t sent.',
+  'ov.range':'It goes from {min} to {max}', 'ov.resize.failed':'OBS didn\'t take the new size. Set {w} × {h} in the source, or change the size again.', 'ov.resize.kept':'This source has a size of its own in OBS, so it stays as it is there.',
   'failed.moderate':'Hidden on stream, but {platform} didn\'t do it: {why}',
 
   'send.to':'Send to', 'send.placeholder':'Write to {where}', 'send.placeholder.none':'Choose a chat', 'send.reply':'Replying to {name}', 'send.button':'Send', 'send.cancel':'Cancel reply',
@@ -36,7 +39,7 @@ const EN = {
   'ban.offline':'Streamer.bot isn\'t open.', 'ban.auth':'Streamer.bot wants its password.', 'ban.denied':'Streamer.bot rejected the password.', 'ban.action':'Chat works. To send, moderate and update titles, finish the setup.', 'ban.old':'New buttons need the updated Streamer.bot code.', 'ban.open':'Open setup',
   'now':'On your channels', 'now.none':'Not known yet',
 
-  'info.preset':'Preset', 'info.manual':'No preset', 'info.active':'{name} · playing now', 'info.new':'New', 'info.new.name':'New preset', 'info.name':'Preset name', 'info.delete':'Delete preset', 'info.delete.sure':'Delete it?',
+  'info.preset':'Preset', 'info.manual':'No preset', 'info.active':'{name} · playing now', 'info.new':'New', 'info.new.name':'New preset', 'info.name':'Preset name', 'info.delete':'Delete preset',
   'info.game':'Game or topic', 'info.title':'Title', 'info.title.hint':'Empty leaves the title as it is', 'info.insert':'Insert game name', 'info.broadcast':'YouTube stream', 'info.broadcast.none':'No YouTube stream yet. Create or schedule one in YouTube Studio.', 'info.broadcast.pick':'Choose a stream',
   'info.category':'Category', 'info.category.keep':'Empty leaves it as it is', 'info.own':'Different title on {platform}', 'info.own.none':'Use the shared title', 'info.include':'Update {platform}',
   'info.now':'Now', 'info.next':'New', 'info.kick':'Kick can\'t show its current title here.',
@@ -120,6 +123,9 @@ const ES = {
 
   'act.reply':'Responder', 'act.show':'Mostrar en stream', 'act.done':'Listo', 'act.undone':'Pendiente', 'act.hide':'Ocultar en stream', 'act.delete':'Borrar', 'act.timeout':'Silenciar 10 min', 'act.ban':'Banear', 'act.ban.sure':'¿Banear a {name}?', 'act.shoutout':'Shoutout', 'act.thanked':'Agradecido',
   'done.delete':'Mensaje borrado', 'done.timeout':'{name} quedó silenciado por 10 minutos', 'done.ban':'{name} quedó baneado', 'done.hide':'Oculto en el stream', 'done.shoutout':'Shoutout enviado a {name}',
+  'failed.action':'No se hizo: {why}', 'done.clear':'Se limpió solo acá. La actividad y el chat del stream quedan como estaban.',
+  'info.delete.sure':'¿Borrar «{name}»?', 'info.kept':'No se cambió nada: {why}', 'info.update.fix':'Primero corregí el título', 'st.issue':'Revisá el título', 'st.partial':'Categoría actualizada. El título no se envió.',
+  'ov.range':'Va de {min} a {max}', 'ov.resize.failed':'OBS no tomó el tamaño nuevo. Poné {w} × {h} en la fuente, o volvé a cambiar el tamaño.', 'ov.resize.kept':'Esta fuente tiene un tamaño propio en OBS, así que allá queda como está.',
   'failed.moderate':'Oculto en el stream, pero {platform} no lo hizo: {why}',
 
   'send.to':'Enviar a', 'send.placeholder':'Escribir en {where}', 'send.placeholder.none':'Elegí un chat', 'send.reply':'Respondiendo a {name}', 'send.button':'Enviar', 'send.cancel':'Cancelar respuesta',
@@ -138,7 +144,7 @@ const ES = {
   'ban.offline':'Streamer.bot no está abierto.', 'ban.auth':'Streamer.bot pide su contraseña.', 'ban.denied':'Streamer.bot rechazó la contraseña.', 'ban.action':'El chat funciona. Para enviar, moderar y cambiar títulos, terminá la configuración.', 'ban.old':'Los botones nuevos necesitan el código actualizado en Streamer.bot.', 'ban.open':'Configurar',
   'now':'En tus canales', 'now.none':'Todavía no se sabe',
 
-  'info.preset':'Preset', 'info.manual':'Sin preset', 'info.active':'{name} · jugando ahora', 'info.new':'Nuevo', 'info.new.name':'Preset nuevo', 'info.name':'Nombre del preset', 'info.delete':'Borrar preset', 'info.delete.sure':'¿Borrarlo?',
+  'info.preset':'Preset', 'info.manual':'Sin preset', 'info.active':'{name} · jugando ahora', 'info.new':'Nuevo', 'info.new.name':'Preset nuevo', 'info.name':'Nombre del preset', 'info.delete':'Borrar preset',
   'info.game':'Juego o tema', 'info.title':'Título', 'info.title.hint':'Vacío: deja el título como está', 'info.insert':'Insertar nombre del juego', 'info.broadcast':'Stream de YouTube', 'info.broadcast.none':'Todavía no hay stream en YouTube. Crealo o programalo en YouTube Studio.', 'info.broadcast.pick':'Elegí un stream',
   'info.category':'Categoría', 'info.category.keep':'Vacío: la deja como está', 'info.own':'Otro título en {platform}', 'info.own.none':'Usar el título compartido', 'info.include':'Actualizar {platform}',
   'info.now':'Ahora', 'info.next':'Nuevo', 'info.kick':'Kick no deja ver acá su título actual.',

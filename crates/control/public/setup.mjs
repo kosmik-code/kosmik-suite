@@ -6,6 +6,8 @@ import { button, byId, copy, element, toast } from './ui.mjs';
 export function mountSetup(state) {
   const root = byId('setup');
   let checks, address, port, password, saved, steps, advanced;
+  // What is typed in the connection form and not saved yet. News from the program doesn't touch it.
+  const draft = {};
 
   function line(name, tone, text) {
     const row = element('li', '', 'tone-' + tone);
@@ -26,7 +28,9 @@ export function mountSetup(state) {
       }),
       line(t('setup.layouts'), layouts.online ? 'ok' : 'none', layouts.online ? t('setup.layouts.on', { n:layouts.profiles.length }) : t('setup.layouts.off')));
     saved.hidden = !state.hasPassword;
-    for (const [input, value] of [[address, state.settings.bot.host], [port, state.settings.bot.port]]) if (input !== document.activeElement) input.value = value;
+    address.value = draft.host ?? state.settings.bot.host;
+    port.value = draft.port ?? state.settings.bot.port;
+    if (password.value !== (draft.password ?? '')) password.value = draft.password ?? '';
     if (['auth', 'denied'].includes(bot.state)) advanced.open = true;
     if (!steps.dataset.touched) steps.open = online && (bot.action !== 'ready' || old);
   }
@@ -63,6 +67,7 @@ export function mountSetup(state) {
     port.type = 'number'; port.min = 1; port.max = 65535;
     password = element('input');
     password.type = 'password'; password.autocomplete = 'off';
+    for (const [input, k] of [[address, 'host'], [port, 'port'], [password, 'password']]) input.oninput = () => { draft[k] = input.value; };
     saved = element('p', t('setup.password.saved') + ' ', 'hint');
     saved.append(button(t('setup.forget'), () => post('bot', { do:'forget' }), 'link'));
     const form = element('form', '', 'form');
@@ -72,10 +77,12 @@ export function mountSetup(state) {
     form.append(pair, labelled(t('setup.password'), password), saved, element('p', t('setup.password.hint'), 'hint'), submit);
     form.onsubmit = async event => {
       event.preventDefault();
-      const secret = password.value;
-      password.value = '';
-      const results = [await save({ bot:{ host:address.value.trim(), port:Number(port.value) } })];
-      if (secret) results.push(await post('bot', { do:'password', password:secret }));
+      const sent = { host:address.value, port:port.value, password:password.value };
+      const results = [await save({ bot:{ host:sent.host.trim(), port:Number(sent.port) } })];
+      if (sent.password && !results[0].error) results.push(await post('bot', { do:'password', password:sent.password }));
+      // Kept when it couldn't be saved, or when it was changed again meanwhile.
+      if (!results.some(r => r.error)) for (const k in sent) if (draft[k] === sent[k]) delete draft[k];
+      paint();
       const failed = results.find(r => r.error);
       toast(failed ? why(failed.error) : t('info.saved'), failed ? 'bad' : 'ok');
     };

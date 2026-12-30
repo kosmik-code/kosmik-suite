@@ -62,7 +62,7 @@ fn blank_live() -> Value {
         .map(|p| (p.to_string(), json!({ "connected": null, "live": null, "viewers": null, "viewersAt": 0 }))).collect();
     json!({
         "platforms": platforms, "info": {}, "broadcast": "", "featured": null, "timers": {}, "poll": null,
-        "chatHidden": false, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
+        "chatHidden": false, "chatSince": null, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
         "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0
     })
 }
@@ -509,12 +509,6 @@ impl Hub {
         self.emit(&s, json!({ "t": "done", "key": key, "done": done }));
         Ok(json!({ "ok": true }))
     }
-    pub fn clear(&self) -> Reply {
-        let mut s = self.lock();
-        s.items.clear();
-        self.emit(&s, json!({ "t": "clear" }));
-        Ok(json!({ "ok": true }))
-    }
 
     /// Sends one message to the chosen chats. Each result is reported on its own.
     pub async fn send(&self, body: &Value) -> Reply {
@@ -800,6 +794,10 @@ impl Hub {
 
     pub fn hide_chat(&self, hidden: bool) -> Reply {
         let mut s = self.lock();
+        // What was written before it comes back stays off the stream: it may be why it was hidden.
+        if !hidden && s.live["chatHidden"] == true {
+            s.live["chatSince"] = json!(now());
+        }
         s.live["chatHidden"] = json!(hidden);
         if hidden {
             s.live["featured"] = Value::Null;
@@ -863,7 +861,7 @@ impl Hub {
                 Some("done") if s.live["poll"]["hideAt"].as_i64().is_some_and(|h| h <= t) => { s.live["poll"] = Value::Null; changed = true; }
                 _ => {}
             }
-            let count = tally(&mut s);
+            let count = if s.live["poll"].is_object() { tally(&mut s) } else { 0 };
             changed |= count != *votes_changed;
             *votes_changed = count;
         }
@@ -1202,6 +1200,32 @@ mod tests {
         say(&hub, "Kick", "6", "late", "1");
         hub.tick(&mut seen);
         assert_eq!(hub.lock().live["poll"]["total"], 2);
+    }
+
+    #[test]
+    fn a_poll_leaves_nothing_behind_when_its_results_go_away() {
+        let (hub, _rx, _) = hub();
+        hub.poll(&json!({"do":"start","question":"?","options":["a","b"]})).unwrap();
+        say(&hub, "Twitch", "1", "ana", "1");
+        hub.poll(&json!({"do":"end"})).unwrap();
+        hub.lock().live["poll"]["hideAt"] = json!(now() - 1);
+        let mut seen = 0;
+        hub.tick(&mut seen);
+        assert!(hub.lock().live["poll"].is_null());
+        hub.tick(&mut seen);
+        assert!(hub.lock().live["poll"].is_null());
+    }
+
+    #[test]
+    fn showing_the_chat_again_leaves_out_what_came_before() {
+        let (hub, _rx, _) = hub();
+        hub.hide_chat(false).unwrap();
+        assert!(hub.lock().live["chatSince"].is_null(), "it wasn't hidden");
+        hub.hide_chat(true).unwrap();
+        say(&hub, "Twitch", "1", "ana", "hidden");
+        hub.hide_chat(false).unwrap();
+        let s = hub.lock();
+        assert!(s.live["chatSince"].as_i64() >= s.items[0]["at"].as_i64());
     }
 
     #[test]

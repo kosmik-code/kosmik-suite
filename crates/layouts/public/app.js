@@ -29,6 +29,9 @@ class ApiError extends Error {
   }
 }
 
+/** The program names what is wrong by its place in the file. The two things people type get their own words. */
+const plain = (err) => (/\.processes: /.test(err) ? t("card.badGames", { n: 10 }) : /\.name: /.test(err) ? t("card.badName") : err);
+
 async function api(path, method = "GET", body) {
   const res = await fetch(path, {
     method,
@@ -36,7 +39,7 @@ async function api(path, method = "GET", body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(data.errors?.join("; ") || data.error || `HTTP ${res.status}`, data);
+  if (!res.ok) throw new ApiError(data.errors?.map(plain).join(" ") || data.error || `HTTP ${res.status}`, data);
   if (data.profiles) apply(data);
   return data;
 }
@@ -167,9 +170,10 @@ function apply(state) {
   $("#anim-range").value = S.animateMs;
   renderLog();
 
-  // Rebuild the layout cards only when they changed and nobody is typing in them.
+  // Rebuild the layout cards only when they changed and nobody is typing in one. A button keeps its focus.
   const sig = JSON.stringify([S.profiles, S.active, S.detected, S.lock, S.defaultProfile, st, S.canvas, S.sizes]);
-  if (sig !== profilesSig && !$("#profiles").contains(document.activeElement)) {
+  const typing = $("#profiles").contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox])");
+  if (sig !== profilesSig && !typing) {
     profilesSig = sig;
     renderProfiles();
   }
@@ -310,7 +314,14 @@ function renderProfiles() {
       h("ol", {}, ["empty.1", "empty.2", "empty.3"].map((k) => h("li", { text: t(k) })))));
     return;
   }
+  // What was open stays open, and the focus stays on the same control.
+  const card = (el) => el.closest("[data-profile]")?.dataset.profile;
+  const open = [...box.querySelectorAll("details[open]")].map((d) => [card(d), d.className]);
+  const focus = box.contains(document.activeElement) ? [card(document.activeElement), document.activeElement.dataset.key] : null;
   box.replaceChildren(...S.profiles.map((p) => profileCard(p, online())));
+  const find = (id, rest) => box.querySelector(`[data-profile="${CSS.escape(id ?? "")}"] ${rest}`);
+  for (const [id, cls] of open) find(id, `details[class="${cls}"]`)?.setAttribute("open", "");
+  if (focus?.[1]) find(focus[0], `[data-key="${CSS.escape(focus[1])}"]`)?.focus({ preventScroll: true });
 }
 
 function profileCard(p, connected) {
@@ -336,6 +347,10 @@ function profileCard(p, connected) {
   const nameIn = h("input", { class: "name", value: p.name, maxlength: 60, "aria-label": t("card.name") });
   const exeIn = h("input", { class: "mono-input", value: p.processes.join(", "), placeholder: t("card.gamesPh"), "aria-label": t("card.games") });
   const saveMeta = run(async () => {
+    if (!nameIn.value.trim()) {
+      nameIn.value = p.name;
+      return flash(msg, t("card.nameEmpty"), "bad");
+    }
     await api(`/api/profiles/${p.id}`, "PUT", { name: nameIn.value, processes: exeIn.value.split(",") });
     toast(t("card.saved"));
   });
@@ -344,7 +359,7 @@ function profileCard(p, connected) {
   const thumb = layoutThumb(p);
   const highlight = (name, on) => thumb.svg?.querySelectorAll(`[data-name="${CSS.escape(name)}"]`).forEach((el) => el.classList.toggle("hot", on));
 
-  return h("article", { class: `profile${p.id === S.active ? " is-active" : ""}` },
+  return h("article", { "data-profile": p.id, class: `profile${p.id === S.active ? " is-active" : ""}` },
     h("div", { class: "profile-head" }, nameIn, h("span", { class: "badges" }, badges)),
     h("div", { class: "profile-main" },
       thumb.el,
@@ -355,14 +370,14 @@ function profileCard(p, connected) {
       ),
     ),
     h("div", { class: "actions" },
-      h("button", { type: "button", disabled: !connected, onclick: run(async () => {
+      h("button", { type: "button", "data-key": "apply", disabled: !connected, onclick: run(async () => {
         await api(`/api/profiles/${p.id}`, "POST");
         toast(t("toast.applied", { name: p.name }));
       }), text: t("btn.apply"), title: t("btn.applyTitle") }),
       p.id === S.lock
-        ? h("button", { type: "button", class: "active", onclick: run(() => api("/api/lock", "POST", { id: null })), text: t("btn.unlock") })
-        : h("button", { type: "button", onclick: run(() => api("/api/lock", "POST", { id: p.id })), text: t("btn.lock"), title: t("btn.lockTitle") }),
-      h("button", { type: "button", disabled: !connected, title: t("btn.updateTitle"), onclick: run(async () => {
+        ? h("button", { type: "button", "data-key": "lock", class: "active", onclick: run(() => api("/api/lock", "POST", { id: null })), text: t("btn.unlock") })
+        : h("button", { type: "button", "data-key": "lock", onclick: run(() => api("/api/lock", "POST", { id: p.id })), text: t("btn.lock"), title: t("btn.lockTitle") }),
+      h("button", { type: "button", "data-key": "update", disabled: !connected, title: t("btn.updateTitle"), onclick: run(async () => {
         const path = `/api/profiles/${p.id}/capture`;
         const review = await api(path);
         const removed = names.filter((name) => !review.sources.includes(name));
@@ -373,28 +388,28 @@ function profileCard(p, connected) {
         toast(t("toast.updated", { name: p.name }));
       }), text: t("btn.update") }),
       h("details", { class: "k-menu more" },
-        h("summary", { "aria-label": t("btn.more"), title: t("btn.more") }, "⋯"),
+        h("summary", { "data-key": "more", "aria-label": t("btn.more"), title: t("btn.more") }, "⋯"),
         h("div", { class: "k-menu-panel more-panel" },
-          p.id === S.defaultProfile ? null : h("button", { type: "button", onclick: run(async () => {
+          p.id === S.defaultProfile ? null : h("button", { type: "button", "data-key": "default", onclick: run(async () => {
             await api("/api/settings", "PUT", { defaultProfile: p.id });
             toast(t("toast.default", { name: p.name }));
           }), text: t("btn.makeDefault") }),
-          h("button", { type: "button", onclick: run(async () => {
+          h("button", { type: "button", "data-key": "duplicate", onclick: run(async () => {
             await api(`/api/profiles/${p.id}/duplicate`, "POST", { name: t("card.copyName", { name: p.name }) });
             toast(t("toast.duplicated", { name: p.name }));
           }), text: t("btn.duplicate"), title: t("btn.duplicateTitle") }),
-          h("button", { type: "button", class: "danger", onclick: run(async () => {
+          h("button", { type: "button", "data-key": "delete", class: "danger", onclick: run(async () => {
             if (await KosmikUI.ask(t("confirm.delete", { name: p.name }))) await api(`/api/profiles/${p.id}`, "DELETE");
           }), text: t("btn.delete") }),
         ),
       ),
     ),
     h("details", { class: "sources-box" },
-      h("summary", { text: t("sources.summary", { n: included, total: names.length }) }),
+      h("summary", { "data-key": "sources", text: t("sources.summary", { n: included, total: names.length }) }),
       h("p", { class: "hint", text: t("sources.hint") }),
       h("div", { class: "sources" }, names.map((n) => {
         const it = p.items[n];
-        const box = h("input", { type: "checkbox", checked: it.include !== false });
+        const box = h("input", { type: "checkbox", "data-key": `source:${n}`, checked: it.include !== false });
         box.addEventListener("change", run(() => api(`/api/profiles/${p.id}`, "PUT", { include: { [n]: box.checked } })));
         return h("label", { class: "check", onmouseenter: () => highlight(n, true), onmouseleave: () => highlight(n, false) },
           box, h("span", { text: n }), it.visible ? null : h("small", { class: "hint", text: t("sources.hidden") }));

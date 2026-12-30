@@ -192,7 +192,7 @@ impl AppState {
 
     /// Runs the read-only pre-flight check and keeps its result ({ran_at_ms, items}) as state.preflight.
     async fn preflight(&self) -> Value {
-        let result = crate::preflight::run(self.engine.os(), self.config.get().preflight, self.engine.profile_apps()).await;
+        let result = crate::preflight::run(self.engine.os(), self.config.get().preflight, self.engine.profile_apps(), self.obs.as_ref().map(|o| o.client.connected())).await;
         *self.preflight.lock().unwrap_or_else(|e| e.into_inner()) = result.clone();
         result
     }

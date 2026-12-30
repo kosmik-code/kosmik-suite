@@ -64,9 +64,17 @@ export function mountOverlays(state) {
     const mine = sized;
     mine.send = () => {
       resizing = 0;
-      const body = { do:'resize', key, from:mine.from.split(',').map(Number), to:mine.to.split(',').map(Number) };
-      mine.from = mine.to;
-      if (body.from.join() !== body.to.join()) post('obs', body);
+      // One at a time, each from the size OBS really has: a change that failed doesn't break the next one.
+      mine.turn = (mine.turn || Promise.resolve()).then(async () => {
+        const { from, to } = mine;
+        if (from === to) return;
+        const r = await post('obs', { do:'resize', key, from:from.split(',').map(Number), to:to.split(',').map(Number) });
+        const [w, h] = to.split(',');
+        if (!r.error) mine.from = to;
+        // With OBS closed there is nothing to say: "Add to OBS" shows the sizes that don't match.
+        else if (r.error === 'control_offline' || r.error === 'obs_failed') toast(t('ov.resize.failed', { w, h }), 'bad');
+        if (r.kept && !r.changed && !mine.told) { mine.told = true; toast(t('ov.resize.kept'), 'warn'); }
+      });
     };
     resizing = setTimeout(mine.send, 600);
   }
@@ -90,6 +98,13 @@ export function mountOverlays(state) {
     const i = element('input');
     i.type = 'number'; i.min = min; i.max = max;
     i.oninput = () => { if (i.value !== '') put(path, Number(i.value), 300); };
+    // What stays in the field is what gets saved.
+    i.onchange = () => {
+      const n = i.value === '' ? at(path) : Math.min(max, Math.max(min, Math.round(Number(i.value))));
+      if (String(n) === i.value) return;
+      if (i.value !== '') { put(path, n); toast(t('ov.range', { min, max }), 'warn'); }
+      i.value = n;
+    };
     painters.push(() => set(i, at(path)));
     return labelled(label, i, hint);
   }

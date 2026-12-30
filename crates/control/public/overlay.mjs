@@ -68,7 +68,8 @@ function receive(m) {
   if (kind !== 'chat' || (m.test && !preview) || m.removed || m.vote) return;
   const o = options();
   if (rows.has(m.key)) { rows.get(m.key).m = m; return; }
-  if (state.live.chatHidden || !visible(m, o)) return;
+  // Hidden for a reason: what was written before it came back stays out.
+  if (!preview && (state.live.chatHidden || m.at <= state.live.chatSince) || !visible(m, o)) return;
   const age = Date.now() - m.at;
   if (o.fade && age > (o.delay + o.fade) * 1000) return;
   const r = { m };
@@ -349,7 +350,7 @@ function screen() {
 let pollKey;
 function poll() {
   const p = preview ? { question:'¿Qué jugamos después?', phase:'open', endsAt:Date.now() + 42000, total:25, options:[{ text:'League of Legends', votes:14 }, { text:'Minecraft', votes:8 }, { text:'Dead by Daylight', votes:3 }] } : state.live.poll;
-  if (!p) { stage.replaceChildren(); pollKey = null; return; }
+  if (!p?.options) { stage.replaceChildren(); pollKey = null; return; }
   const wide = settings().poll.layout === 'wide';
   const key = wide + p.question + p.options.map(o => o.text).join('|') + p.endsAt * !preview;
   if (key !== pollKey) {
@@ -609,7 +610,7 @@ function apply(what) {
   const o = state.settings.overlays;
   style();
   if (kind === 'chat') {
-    const look = JSON.stringify([o.chat, lang(), state.settings.chat.ignore, state.live.chatHidden]);
+    const look = JSON.stringify([o.chat, lang(), state.settings.chat.ignore, state.live.chatHidden, state.live.chatSince]);
     if (what === 'hello' || look !== chatLook) { chatLook = look; redrawChat(); }
   } else draw();
 }
@@ -626,7 +627,6 @@ const state = connect({
     }
     if (what === 'hello') { online = true; for (const [source, sets] of Object.entries(s.emotes)) maps[source] = catalog(sets); }
     if (what === 'emotes') { maps[detail.source] = catalog(detail.sets); if (kind === 'chat') redrawChat(); return; }
-    if (what === 'clear') { s.items = []; for (const key of [...rows.keys()]) drop(key); return; }
     apply(what);
   },
   item(m, s) {

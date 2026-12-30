@@ -159,7 +159,6 @@ pub fn router(app: App) -> Router {
         .route("/api/send", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.send(&b).await) }))
         .route("/api/moderate", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.moderate(text(&b, "key"), text(&b, "act")).await) }))
         .route("/api/done", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.done(text(&b, "key"), b["done"] != false)) }))
-        .route("/api/clear", post(|State(a): S| async move { answer(a.hub.clear()) }))
         .route("/api/feature", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.feature(&b)) }))
         .route("/api/timer", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.timer(&b)) }))
         .route("/api/count", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.count(&b)) }))

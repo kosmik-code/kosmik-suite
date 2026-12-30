@@ -64,13 +64,21 @@ impl Desktop for Machine {
     }
 }
 
-/// Stops the parts first, so windows that Programs hid come back. Asks when Voice has unsaved changes.
+/// Stops the parts first, so windows that Programs hid come back. Asks when a page has unsaved changes.
 fn quit(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
         let suite = app.state::<Arc<Suite>>().inner().clone();
-        if suite.dirty() && !message(say("Voice has changes you haven't saved. Quit anyway?", "En Voice hay cambios sin guardar. ¿Salir igual?"), true) {
-            return window::open(&app, Some("voice"));
+        let ask = |section: &'static str, question: &str| {
+            let stay = suite.dirty().iter().any(|p| p == section) && !message(question, true);
+            if stay {
+                window::open(&app, Some(section));
+            }
+            stay
+        };
+        if ask("voice", say("Voice has changes you haven't saved. Quit anyway?", "En Voice hay cambios sin guardar. ¿Salir igual?"))
+            || ask("stagehand", say("Programs has changes you haven't saved. Quit anyway?", "En Programas hay cambios sin guardar. ¿Salir igual?")) {
+            return;
         }
         tauri::async_runtime::block_on(suite.stop());
         app.exit(0);

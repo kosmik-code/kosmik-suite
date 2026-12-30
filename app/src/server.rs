@@ -146,7 +146,8 @@ pub fn router(app: App) -> Router {
             done(&a, r.ok_or("no_desktop"))
         }))
         .route("/api/dirty", post(|State(a): S, Json(b): Json<Value>| async move {
-            a.suite.set_dirty(b["dirty"] == true);
+            let parts = b["parts"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            a.suite.set_dirty(parts.filter(|p| crate::parts::PARTS.contains(p)).map(String::from).collect());
             Json(json!({ "ok": true }))
         }))
         .fallback(get(page))

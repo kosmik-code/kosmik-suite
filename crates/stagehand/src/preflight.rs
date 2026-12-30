@@ -59,13 +59,14 @@ fn now_ms() -> u64 {
 }
 
 /// Runs every check, side by side, and answers `{ran_at_ms, items}`. `apps`: the active profile's
-/// switched-on programs (the engine's list). Starts, closes and writes nothing.
-pub async fn run(os: Arc<dyn Os>, settings: Preflight, apps: Vec<App>) -> Value {
+/// switched-on programs (the engine's list). `linked`: whether the suite itself is connected to OBS.
+/// Starts, closes and writes nothing.
+pub async fn run(os: Arc<dyn Os>, settings: Preflight, apps: Vec<App>, linked: Option<bool>) -> Value {
     let list = os.clone();
     let looks = async {
         let (procs, startup) = tokio::task::spawn_blocking(move || (list.processes(), list.startup_programs())).await.unwrap_or_default();
         let obs_open = procs.iter().any(|p| OBS_EXES.contains(&p.exe.as_str()));
-        let ws = websocket(&*os, obs_open).await;
+        let ws = websocket(&*os, obs_open, linked).await;
         (procs, startup, obs_open, ws)
     };
     let ((procs, startup, obs_open, ws), disk, net) = tokio::join!(looks, disk(os.clone(), &settings), internet(&*os));
@@ -122,7 +123,11 @@ fn ws_settings(os: &dyn Os) -> Option<(bool, u16)> {
     Some((ws.server_enabled?, ws.server_port.unwrap_or(WS_DEFAULT_PORT)))
 }
 
-async fn websocket(os: &dyn Os, obs_open: bool) -> Item {
+async fn websocket(os: &dyn Os, obs_open: bool, linked: Option<bool>) -> Item {
+    // OBS may be on another PC: being connected is worth more than what this one's settings say.
+    if linked == Some(true) {
+        return item("obs_websocket", "pass", "ws_connected", None);
+    }
     let Some((enabled, port)) = ws_settings(os) else { return item("obs_websocket", "warn", "ws_unknown", None) };
     let detail = Some(json!({ "port": port }));
     if !enabled {
@@ -132,7 +137,9 @@ async fn websocket(os: &dyn Os, obs_open: bool) -> Item {
         return item("obs_websocket", "warn", "ws_obs_closed", detail);
     }
     if os.connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port), WS_TIMEOUT).await {
-        item("obs_websocket", "pass", "ws_ok", detail)
+        // It answers, but the suite isn't in: another address or password in its settings, usually.
+        let out = linked == Some(false);
+        item("obs_websocket", if out { "warn" } else { "pass" }, if out { "ws_not_connected" } else { "ws_ok" }, detail)
     } else {
         item("obs_websocket", "fail", "ws_not_answering", detail)
     }
@@ -381,6 +388,22 @@ mod tests {
         let v = run(&c).await;
         is(&v, "obs_websocket", "pass", "ws_ok");
         assert_eq!(item(&v, "obs_websocket")["detail"], json!({ "port": 4460 }));
+    }
+
+    #[tokio::test]
+    async fn obs_websocket_tells_a_port_that_answers_from_a_suite_that_is_connected() {
+        use kosmik_core::fake_obs::FakeObs;
+        let fake = FakeObs::start("pw", vec![("Live", vec![])]).await;
+        for (password, status, reason) in [("pw", "pass", "ws_connected"), ("old", "warn", "ws_not_connected")] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = crate::ObsLink::start(dir.path(), Some(fake.url.clone()), Some(password.into()), std::sync::Arc::new(|| None));
+            let _ = link.ready().await;
+            let c = crate::server::tests::serve_with(Some(link)).await;
+            c.fake.add("obs64.exe", None);
+            let _obs = obs_folder(&c, &[(WS_JSON, &ws_config(true, 4455))]);
+            c.fake.set_reachable(addr("127.0.0.1:4455"), true);
+            is(&run(&c).await, "obs_websocket", status, reason);
+        }
     }
 
     #[tokio::test]

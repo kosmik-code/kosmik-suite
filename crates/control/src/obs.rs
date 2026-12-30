@@ -206,15 +206,19 @@ pub async fn add(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, F
 pub async fn resize(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, Fail> {
     let (from, to) = (size(&body["from"]), size(&body["to"]).ok_or((400, "invalid"))?);
     let s = Session::open(obs).await?;
-    let mut changed = 0;
+    let (mut changed, mut kept) = (0, 0);
     for x in s.ours(port).await? {
         if body["key"].as_str().is_some_and(|k| k == x.key || x.key.strip_prefix(k).is_some_and(|rest| rest.starts_with('?')))
-            && x.size != to && from.is_none_or(|f| f == x.size) {
+            && x.size != to {
+            if from.is_some_and(|f| f != x.size) {
+                kept += 1;
+                continue;
+            }
             s.call("SetInputSettings", json!({ "inputName": x.name, "inputSettings": { "width": to[0], "height": to[1] }, "overlay": true })).await?;
             changed += 1;
         }
     }
-    Ok(json!({ "ok": true, "changed": changed }))
+    Ok(json!({ "ok": true, "changed": changed, "kept": kept }))
 }
 
 /// Overlays show sample content for a while, so there is something to see while placing them.
@@ -366,7 +370,7 @@ mod tests {
         assert_eq!(world.lock().unwrap()["inputs"]["Kosmik · Topic (2)"]["width"], 800);
         let to = json!([702, 198]);
         assert_eq!(resize(&obs, 7450, &json!({ "key": "song", "from": [540, 152], "to": to })).await.unwrap()["changed"], 1);
-        assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "from": [600, 900], "to": to })).await.unwrap()["changed"], 0);
+        assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "from": [600, 900], "to": to })).await.unwrap(), json!({ "ok": true, "changed": 0, "kept": 1 }));
         assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "to": to })).await.unwrap()["changed"], 1);
     }
 

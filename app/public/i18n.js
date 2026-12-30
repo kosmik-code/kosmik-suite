@@ -63,6 +63,7 @@ const EN = {
   "obs.err.host": "Type an IP (192.168.1.20) or a name (my-pc.local).", "obs.err.port": "A number from 1 to 65535. OBS uses 4455.", "obs.err.password": "Too long.",
 
   "hk.title": "Hotkeys", "hk.lead": "They work anywhere, also inside a game. A Stream Deck's “Hotkey” action can press them for you.",
+  "hk.control.moment": "Save a moment",
   "hk.layouts.lock": "Lock the layout on screen, or back to automatic", "hk.layouts.next": "Next layout", "hk.layout": "Show “{name}”",
   "hk.voice.hide": "Hide or show the voice overlay",
   "hk.stagehand.start_everything": "Open OBS and the programs", "hk.stagehand.stop_all": "Close the programs it opened", "hk.stagehand.next_profile": "Next programs profile",
@@ -136,6 +137,7 @@ const ES = {
   "obs.err.host": "Escribí una IP (192.168.1.20) o un nombre (mi-pc.local).", "obs.err.port": "Un número del 1 al 65535. OBS usa el 4455.", "obs.err.password": "Es muy larga.",
 
   "hk.title": "Atajos de teclado", "hk.lead": "Funcionan en cualquier lado, también adentro de un juego. La acción «Tecla de acceso rápido» de un Stream Deck puede apretarlos por vos.",
+  "hk.control.moment": "Guardar un momento",
   "hk.layouts.lock": "Fijar el layout en pantalla, o volver a automático", "hk.layouts.next": "Siguiente layout", "hk.layout": "Mostrar «{name}»",
   "hk.voice.hide": "Ocultar o mostrar el overlay de voz",
   "hk.stagehand.start_everything": "Abrir OBS y los programas", "hk.stagehand.stop_all": "Cerrar los programas que abrió", "hk.stagehand.next_profile": "Siguiente perfil de programas",

@@ -246,7 +246,7 @@ addEventListener("blur", stopListening);
 
 function hotkeysCard() {
   const rows = [];
-  for (const part of ["layouts", "voice", "stagehand"]) {
+  for (const part of ["control", "layouts", "voice", "stagehand"]) {
     const keys = S.hotkeys.filter((k) => k.id.startsWith(`${part}.`));
     if (S.parts.find((p) => p.id === part)?.state === "off" || !keys.length) continue;
     rows.push(h("div", { class: "part", text: t(`part.${part}`) }));

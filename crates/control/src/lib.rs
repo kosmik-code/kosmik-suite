@@ -11,7 +11,7 @@ pub mod server;
 pub mod store;
 
 pub(crate) use kosmik_core::log;
-pub use kosmik_core::link::ObsLink;
+pub use kosmik_core::{hotkeys, link::ObsLink};
 
 use include_dir::{Dir, include_dir};
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ pub static PUBLIC: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/public");
 pub const ACTION_CODE: &str = include_str!("../streamerbot/Control.cs");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_PORT: u16 = 7450;
+/// What the global hotkeys can do. No key out of the box: a new one could clash with a game's.
+pub static HOTKEYS: [hotkeys::Action; 1] = [hotkeys::Action { id: "moment", default: "" }];
 /// Changes with every start. An open page or OBS source reloads itself when it sees a new one.
 pub static BUILD: LazyLock<String> = LazyLock::new(|| format!("{VERSION}-{}", now()));
 

@@ -168,6 +168,9 @@ async fn a_part_fails_and_comes_back_without_touching_the_others() {
     assert_eq!(b.until("layouts", |s| matches!(s, Status::Failed { .. })).await, Status::Failed { code: "port_busy", detail: port.to_string() });
     assert_eq!(b.suite.parts.status("stagehand"), Status::Off);
     let registered = |id: &str| b.suite.hotkeys.to_register().iter().any(|(a, _)| a == id);
+    assert!(!registered("control.moment"), "no key until somebody picks one");
+    b.suite.hotkeys.set("control.moment", "Ctrl+Alt+M").unwrap();
+    assert!(registered("control.moment"));
     assert!(registered("voice.hide") && !registered("layouts.lock") && !registered("stagehand.start_everything"));
     assert_eq!(b.ask("POST", "/api/part", json!({ "id": "layouts", "do": "takeover" })).await, (409, json!({ "error": "not_ours" })));
 

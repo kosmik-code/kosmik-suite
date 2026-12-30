@@ -144,6 +144,7 @@ impl Suite {
             }
         });
         let hotkeys = Hotkeys::load(&opts.data_dir, &[
+            ("control", &kosmik_control::HOTKEYS),
             ("layouts", &kosmik_layouts::HOTKEYS),
             ("voice", &kosmik_voice::HOTKEYS),
             ("stagehand", &kosmik_stagehand::HOTKEYS),

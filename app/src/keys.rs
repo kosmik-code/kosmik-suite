@@ -1,10 +1,14 @@
 //! The global hotkeys, registered with Windows once for every part.
 
 use kosmik_core::{hotkeys, log};
+use crate::text::say;
 use kosmik_suite::Suite;
+use serde_json::Value;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_notification::NotificationExt;
 
 /// Registered right now, and what each one does.
 type Bound = Arc<Mutex<Vec<(Shortcut, String)>>>;
@@ -15,13 +19,13 @@ pub fn watch(app: &AppHandle, suite: &Arc<Suite>) -> tauri::Result<()> {
     let (b, s) = (bound.clone(), suite.clone());
     app.plugin(
         tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(move |_app, shortcut, event| {
+            .with_handler(move |app, shortcut, event| {
                 if event.state() != ShortcutState::Pressed {
                     return;
                 }
                 let action = b.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(s, _)| s == shortcut).map(|(_, a)| a.clone());
                 if let Some(a) = action {
-                    run(&s, &a);
+                    run(app, &s, &a);
                 }
             })
             .build(),
@@ -70,10 +74,11 @@ fn bind(app: &AppHandle, hk: &hotkeys::Hotkeys, bound: &Bound) {
 }
 
 /// Nothing opens: the streamer may be in a game.
-fn run(suite: &Arc<Suite>, action: &str) {
+fn run(app: &AppHandle, suite: &Arc<Suite>, action: &str) {
     let h = suite.parts.handles();
     let (part, id) = action.split_once('.').unwrap_or((action, ""));
     match (part, id) {
+        ("control", "moment") => if let Some(c) = h.control { moment(app, c.hub.clone()) },
         ("voice", "hide") => {
             if let Some(v) = h.voice {
                 v.server.set_hidden(!v.server.hidden());
@@ -105,4 +110,49 @@ fn run(suite: &Arc<Suite>, action: &str) {
         }
         _ => {}
     }
+}
+
+/// The same as the Moment button, and a notification, because the page that would say so isn't in view.
+fn moment(app: &AppHandle, hub: Arc<kosmik_control::hub::Hub>) {
+    // Pressed twice to be sure is still one moment.
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    drop(last);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = hub.moment("").await;
+        if let Err(e) = &result {
+            log::line(format!("hotkey control.moment: {e:?}"));
+        }
+        if let Err(e) = app.notification().builder().title("Kosmik Suite").body(moment_text(result.ok().as_ref())).show() {
+            log::line(format!("the moment could not be announced: {e}"));
+        }
+    });
+}
+
+/// None: not even saved here.
+fn moment_text(result: Option<&Value>) -> &'static str {
+    match result {
+        None => say("The moment couldn't be saved.", "No se pudo guardar el momento."),
+        Some(r) if r["marker"] == true && r["clip"].is_string() => say("Moment saved, with a Twitch marker and a clip.", "Momento guardado, con marcador y clip en Twitch."),
+        Some(r) if r["marker"] == true => say("Moment saved, with a Twitch marker.", "Momento guardado, con marcador en Twitch."),
+        Some(r) if r["clip"].is_string() => say("Moment saved, with a Twitch clip.", "Momento guardado, con clip en Twitch."),
+        Some(_) => say("Moment saved, only here: Twitch didn't get the marker.", "Momento guardado, solo acá: Twitch no recibió el marcador."),
+    }
+}
+
+#[test]
+fn a_moment_says_what_it_really_did() {
+    use serde_json::json;
+    let says = |v: Value, what: &str| assert!(moment_text(Some(&v)).contains(what), "{v}");
+    says(json!({ "marker": true, "clip": "https://clips.twitch.tv/x" }), "clip");
+    assert_ne!(moment_text(Some(&json!({ "marker": true }))), moment_text(Some(&json!({ "clip": "https://clips.twitch.tv/x" }))));
+    for failed in [json!({ "error": "disconnected" }), json!({ "marker": false })] {
+        assert!(["only here", "solo acá"].iter().any(|t| moment_text(Some(&failed)).contains(t)));
+    }
+    assert!(["couldn't", "No se pudo"].iter().any(|t| moment_text(None).contains(t)));
 }

@@ -335,6 +335,13 @@ function updateCard() {
       ready || ["installing", "checking"].includes(u?.state) ? null : h("button", { type: "button", text: t("set.check"), onclick: () => attempt(api("/api/update", "POST", { do: "check" })) })), box);
 }
 
+function supportCard() {
+  const row = (id, url) => h("div", {}, h("span", { class: "grow" }, h("b", { text: t(`sup.${id}`) }), h("small", { text: t(`sup.${id}Hint`) })),
+    h("a", { class: "framed", href: url, target: "_blank", rel: "noopener noreferrer", "aria-label": t("sup.openFor", { name: t(`sup.${id}`) }), text: t("sup.open") }));
+  return h("section", { class: "card" }, h("h2", { text: t("sup.title") }), h("p", { class: "hint", text: t("sup.lead") }),
+    h("div", { class: "rows" }, row("kofi", "https://ko-fi.com/kosmikgg"), row("github", "https://github.com/kosmik-code/kosmik-suite")));
+}
+
 function oldCard() {
   if (!S.old.length) return null;
   const box = h("div");
@@ -358,7 +365,7 @@ function settingsPage() {
     h("div", { class: "field" }, h("span", { text: t("set.look") }), looks), h("div", { class: "field" }, h("span", { text: t("set.lang") }), lang),
     S.autostart == null ? null : h("div", { class: "rows" }, h("label", {}, h("span", { class: "grow" }, h("b", { text: t("set.autostart") }), h("small", { text: t("set.autostartHint") })),
       h("input", { type: "checkbox", class: "switch", role: "switch", checked: S.autostart, onchange: (e) => attempt(api("/api/autostart", "PUT", { on: e.target.checked })) }))));
-  return h("div", { class: "sheet" }, h("div", {}, obsCard(), hotkeysCard()), h("div", {}, partsCard(), general, updateCard(), oldCard()));
+  return h("div", { class: "sheet" }, h("div", {}, obsCard(), hotkeysCard()), h("div", {}, partsCard(), general, updateCard(), supportCard(), oldCard()));
 }
 
 // ---------------------------------------------------------------- moving in

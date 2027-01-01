@@ -149,7 +149,9 @@ fn main() {
     let app = builder
         // The entry is named after productName; the uninstall hook (windows/hooks.nsh) removes it.
         .plugin(tauri_plugin_autostart::Builder::new().arg("--autostart").build())
-        .plugin(tauri_plugin_opener::init())
+        // Its own script would swallow the clicks on links: it asks for a permission that this page, served
+        // by the suite, doesn't have. Without it they reach window.rs, which opens them in the browser.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {

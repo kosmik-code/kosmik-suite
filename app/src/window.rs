@@ -51,8 +51,10 @@ fn build(app: &AppHandle, suite: &Arc<Suite>, url: &str) -> tauri::Result<()> {
     let own = suite.url.clone();
     let (a, b) = (app.clone(), app.clone());
     let browser = |app: &AppHandle, url: &str| {
-        if url.starts_with("http://") || url.starts_with("https://") {
-            let _ = app.opener().open_url(url, None::<&str>);
+        if (url.starts_with("http://") || url.starts_with("https://"))
+            && let Err(e) = app.opener().open_url(url, None::<&str>)
+        {
+            log::line(format!("{url} could not be opened in the browser: {e}"));
         }
     };
     let mut w = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().map_err(tauri::Error::InvalidUrl)?))

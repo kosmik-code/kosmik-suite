@@ -51,6 +51,9 @@ const EN = {
   "set.updates": "Updates", "set.version": "Version {v}", "set.check": "Look for updates",
   "up.checking": "Looking…", "up.current": "This is the newest version.", "up.unknown": "Couldn't look for updates.",
   "up.available": "Version {v} is ready.", "up.failed": "Version {v} couldn't be installed. Try again, or download it.", "up.install": "Install and restart", "up.changes": "What changed", "up.installing": "Installing. The window closes and comes back by itself.",
+  "sup.title": "Support", "sup.lead": "Kosmik Suite is free and open source.", "sup.open": "Open", "sup.openFor": "Open {name}",
+  "sup.kofi": "Ko-fi", "sup.kofiHint": "If it helps your stream, you can leave a tip.",
+  "sup.github": "GitHub", "sup.githubHint": "Give it a star, report a problem or ask for something new.",
 
   "obs.title": "OBS connection", "obs.lead": "One connection for every section.",
   "obs.auto": "Automatic", "obs.autoHint": "OBS runs on this PC. The port and password are read from OBS itself.",
@@ -125,6 +128,9 @@ const ES = {
   "set.updates": "Actualizaciones", "set.version": "Versión {v}", "set.check": "Buscar actualizaciones",
   "up.checking": "Buscando…", "up.current": "Es la versión más nueva.", "up.unknown": "No pude buscar actualizaciones.",
   "up.available": "La versión {v} está lista.", "up.failed": "No se pudo instalar la versión {v}. Probá de nuevo o descargala.", "up.install": "Instalar y reiniciar", "up.changes": "Qué cambió", "up.installing": "Instalando. La ventana se cierra y vuelve sola.",
+  "sup.title": "Apoyar el proyecto", "sup.lead": "Kosmik Suite es gratis y de código abierto.", "sup.open": "Abrir", "sup.openFor": "Abrir {name}",
+  "sup.kofi": "Ko-fi", "sup.kofiHint": "Si te sirve para tus streams, podés dejar una propina.",
+  "sup.github": "GitHub", "sup.githubHint": "Dejale una estrella, avisá de un problema o pedí algo nuevo.",
 
   "obs.title": "Conexión con OBS", "obs.lead": "Una sola conexión para todas las secciones.",
   "obs.auto": "Automática", "obs.autoHint": "OBS está en esta PC. El puerto y la contraseña se leen de OBS.",

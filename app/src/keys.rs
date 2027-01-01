@@ -135,14 +135,21 @@ fn moment(app: &AppHandle, hub: Arc<kosmik_control::hub::Hub>) {
 }
 
 /// None: not even saved here.
-fn moment_text(result: Option<&Value>) -> &'static str {
-    match result {
+fn moment_text(result: Option<&Value>) -> String {
+    let text = match result {
         None => say("The moment couldn't be saved.", "No se pudo guardar el momento."),
         Some(r) if r["marker"] == true && r["clip"].is_string() => say("Moment saved, with a Twitch marker and a clip.", "Momento guardado, con marcador y clip en Twitch."),
         Some(r) if r["marker"] == true => say("Moment saved, with a Twitch marker.", "Momento guardado, con marcador en Twitch."),
         Some(r) if r["clip"].is_string() => say("Moment saved, with a Twitch clip.", "Momento guardado, con clip en Twitch."),
         Some(_) => say("Moment saved, only here: Twitch didn't get the marker.", "Momento guardado, solo acá: Twitch no recibió el marcador."),
-    }
+    };
+    let replay = match result.and_then(|r| r["replay"].as_str()) {
+        Some("saved") => say(" The OBS replay is saved too.", " También se guardó la repetición de OBS."),
+        Some("off") => say(" No replay: OBS's replay buffer is off.", " Sin repetición: el búfer de repetición de OBS está apagado."),
+        Some("unsure" | "failed") => say(" OBS didn't confirm the replay.", " OBS no confirmó la repetición."),
+        _ => "",
+    };
+    format!("{text}{replay}")
 }
 
 #[test]
@@ -150,6 +157,8 @@ fn a_moment_says_what_it_really_did() {
     use serde_json::json;
     let says = |v: Value, what: &str| assert!(moment_text(Some(&v)).contains(what), "{v}");
     says(json!({ "marker": true, "clip": "https://clips.twitch.tv/x" }), "clip");
+    says(json!({ "marker": true, "replay": "saved" }), "OBS");
+    assert!(!moment_text(Some(&json!({ "marker": true, "replay": "closed" }))).contains("OBS"));
     assert_ne!(moment_text(Some(&json!({ "marker": true }))), moment_text(Some(&json!({ "clip": "https://clips.twitch.tv/x" }))));
     for failed in [json!({ "error": "disconnected" }), json!({ "marker": false })] {
         assert!(["only here", "solo acá"].iter().any(|t| moment_text(Some(&failed)).contains(t)));

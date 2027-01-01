@@ -252,7 +252,7 @@ pub fn clean(v: &Value) -> Value {
         .map(|c| json!({ "id": c["id"], "name": text(&c["name"], 40, ""), "value": number(&c["value"], 0, 99_999, 0), "show": flag(&c["show"], true) })).collect();
     let moments: Vec<Value> = v["moments"].as_array().into_iter().flatten().filter(|m| m["at"].is_i64()).map(|m| json!({
         "at": m["at"], "offset": m["offset"].as_i64(), "note": text(&m["note"], 140, ""), "game": text(&m["game"], 140, ""),
-        "marker": flag(&m["marker"], false), "clip": text(&m["clip"], 300, "")
+        "marker": flag(&m["marker"], false), "clip": text(&m["clip"], 300, ""), "replay": text(&m["replay"], 400, "")
     })).collect();
     let skip = moments.len().saturating_sub(200);
     // Who came last, kept between streams.
@@ -278,6 +278,10 @@ pub fn clean(v: &Value) -> Value {
             "commands": flag(&v["chat"]["commands"], false)
         },
         "clip": flag(&v["clip"], true),
+        // Save the OBS replay with each moment.
+        "replay": flag(&v["replay"], true),
+        // Extra stream outputs seen in OBS (a vertical one, another platform): missed when they don't start.
+        "outputs": v["outputs"].as_array().into_iter().flatten().filter(|o| o.as_str().is_some_and(|o| !o.is_empty())).take(12).map(|o| text(o, 120, "")).collect::<Vec<_>>(),
         "latest": latest,
         "overlays": overlays,
         "moments": moments.into_iter().skip(skip).collect::<Vec<_>>()

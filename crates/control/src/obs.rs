@@ -1,6 +1,6 @@
 //! "Add to OBS": puts overlays in a scene, over the suite's one connection to OBS.
 
-use crate::hub::Hub;
+use crate::hub::{Hub, Seen};
 use crate::store::{PLATFORMS, SCREENS, kind_of};
 use kosmik_core::link::ObsLink;
 use serde_json::{Value, json};
@@ -174,6 +174,107 @@ pub async fn look(obs: &Arc<ObsLink>, port: u16) -> Result<Value, Fail> {
         "scenes": scenes, "program": program, "current": current, "busy": busy, "has": has,
         "sources": sources.iter().map(|x| json!({ "key": x.key, "size": x.size })).collect::<Vec<_>>()
     }))
+}
+
+/// Whether viewers can see an overlay: "shown", "hidden" (its eye is off, in `scene`) or "missing".
+/// `anywhere`: one for its own scene, like a break screen, only has to be in some scene.
+/// Never waits for OBS: with it closed there is nothing to say.
+pub async fn seen(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, Fail> {
+    if let Some(e) = obs.problem() {
+        return Err(fail(e));
+    }
+    let asked = body["key"].as_str().unwrap_or("");
+    let split = |k: &str| { let (id, option) = k.split_once('?').unwrap_or((k, "")); (kind_of(id), option.to_string()) };
+    let wanted = split(asked);
+    if wanted.0.is_none() {
+        return Err((400, "invalid"));
+    }
+    let s = Session(obs.clone());
+    let all = s.ours(port).await?;
+    // A copy does the same job.
+    let mine: Vec<&Source> = all.iter().filter(|x| { let k = split(&x.key); k.0 == wanted.0 && (wanted.1.is_empty() || k.1 == wanted.1) }).collect();
+    let scene = s.call("GetCurrentProgramScene", json!({})).await?["currentProgramSceneName"].take();
+    if body["anywhere"] == true {
+        let found = !mine.is_empty() && !s.items(&mine).await?.is_empty();
+        return Ok(json!({ "state": if found { "shown" } else { "missing" }, "scene": scene }));
+    }
+    // Groups and scenes inside the scene count too. Each place once per way of getting there, so a loop ends.
+    let mut places = vec![(scene.as_str().unwrap_or("").to_string(), false, true)];
+    let (mut at, mut hidden) = (0, None);
+    while let Some((place, group, on)) = places.get(at).cloned().filter(|_| !mine.is_empty()) {
+        at += 1;
+        let list = s.call(if group { "GetGroupSceneItemList" } else { "GetSceneItemList" }, json!({ "sceneName": place })).await?["sceneItems"].take();
+        for i in list.as_array().into_iter().flatten() {
+            let (name, on) = (i["sourceName"].as_str().unwrap_or(""), on && i["sceneItemEnabled"] != false);
+            if mine.iter().any(|x| x.name == name) {
+                if on {
+                    return Ok(json!({ "state": "shown", "scene": scene }));
+                }
+                hidden.get_or_insert(place.clone());
+            }
+            let next = (name.to_string(), i["isGroup"] == true, on);
+            if (next.1 || i["sourceType"] == "OBS_SOURCE_TYPE_SCENE") && !places.contains(&next) {
+                places.push(next);
+            }
+        }
+    }
+    Ok(match hidden {
+        Some(place) => json!({ "state": "hidden", "scene": place }),
+        None => json!({ "state": "missing", "scene": scene }),
+    })
+}
+
+/// Saves the replay when OBS is keeping one. It is never turned on from here. What happened, and the file.
+pub async fn replay(obs: &Arc<ObsLink>) -> (&'static str, String) {
+    replay_within(obs, 20).await
+}
+async fn replay_within(obs: &Arc<ObsLink>, looks: usize) -> (&'static str, String) {
+    if !obs.client.connected() {
+        return ("closed", String::new());
+    }
+    // With the replay buffer not even set up, OBS refuses the question.
+    if !obs.call("GetReplayBufferStatus", json!({})).await.is_ok_and(|r| r["outputActive"] == true) {
+        return ("off", String::new());
+    }
+    let last = async || obs.call("GetLastReplayBufferReplay", json!({})).await.ok().and_then(|r| r["savedReplayPath"].as_str().map(String::from)).unwrap_or_default();
+    let before = last().await;
+    if let Err(e) = obs.call("SaveReplayBuffer", json!({})).await {
+        crate::log::line(format!("[obs] the replay wasn't saved: {}", e.message));
+        return ("failed", String::new());
+    }
+    for _ in 0..looks {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let path = last().await;
+        if !path.is_empty() && path != before {
+            return ("saved", path);
+        }
+    }
+    ("unsure", String::new())
+}
+
+/// Tells the hub every ten seconds what OBS is sending, for as long as the program runs.
+pub async fn watch(hub: Arc<Hub>, obs: Arc<ObsLink>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let seen = if obs.client.connected() { sending(&obs).await } else { None };
+        hub.outputs(seen, crate::now());
+    }
+}
+
+async fn sending(obs: &Arc<ObsLink>) -> Option<Seen> {
+    let stream = obs.call("GetStreamStatus", json!({})).await.ok()?;
+    let list = obs.call("GetOutputList", json!({})).await.ok()?;
+    let on = stream["outputActive"] == true;
+    Some(Seen { streaming: on.then(|| stream["outputDuration"].as_i64().unwrap_or(0)), extras: extras(&list) })
+}
+
+/// The stream outputs besides OBS's own: those of a vertical canvas or a multistream plugin. Not recordings or replays.
+fn extras(list: &Value) -> Vec<(String, bool)> {
+    list["outputs"].as_array().into_iter().flatten()
+        .filter(|o| ["rtmp_output", "whip_output"].iter().any(|k| o["outputKind"] == *k))
+        .filter_map(|o| Some((o["outputName"].as_str()?.to_string(), o["outputActive"] == true)))
+        .filter(|(name, _)| !["", "simple_stream", "adv_stream"].contains(&name.as_str()) && !name.starts_with("rtmp multitrack"))
+        .collect()
 }
 
 /// Adds the overlays a scene doesn't have yet. One that is already in OBS is reused, and nothing else is touched.
@@ -365,6 +466,9 @@ mod tests {
             "GetCurrentPreviewScene" => json!({ "currentPreviewSceneName": w["preview"] }),
             "GetSceneList" => json!({ "scenes": list(w, "scenes", "sceneName") }),
             "GetGroupList" => json!({ "groups": ["Overlays"] }),
+            "GetReplayBufferStatus" => json!({ "outputActive": w["replay"].as_array()?.len() > 1 }),
+            "GetLastReplayBufferReplay" => json!({ "savedReplayPath": w["replay"][0] }),
+            "SaveReplayBuffer" => { if w["replay"][1].is_string() { w["replay"][0] = w["replay"][1].take(); } json!({}) }
             "GetVideoSettings" => json!({ "baseWidth": 1920, "baseHeight": 1080 }),
             "GetOutputList" => json!({ "outputs": [{ "outputKind": "replay_buffer", "outputActive": true }, { "outputKind": "rtmp_output", "outputActive": w["live"] }] }),
             "GetInputList" => json!({ "inputs": list(w, "inputs", "inputName") }),
@@ -466,6 +570,58 @@ mod tests {
         assert_eq!(source(&obs, 7450, &song(json!([540, 152]))).await.unwrap()["own"], false);
         assert!(world.lock().unwrap()["scenes"]["Break"].as_array().unwrap().iter().any(|i| i["at"]["positionX"] == 40), "it stays where it was");
         assert_eq!(resize(&obs, 7450, &json!({ "key": "chat", "to": to })).await.unwrap()["changed"], 1);
+    }
+
+    #[tokio::test]
+    async fn knows_whether_viewers_can_see_an_overlay() {
+        let scene = |name: &str, on: bool| json!({ "sourceName": name, "sourceType": "OBS_SOURCE_TYPE_SCENE", "sceneItemEnabled": on });
+        let url = |key: &str| json!({ "url": format!("http://127.0.0.1:7450/overlay/{key}") });
+        let (obs, world) = fake("pw", json!({
+            "program": "Game", "preview": null, "live": true, "group": [{ "sourceName": "Counter" }],
+            "scenes": {
+                "Game": [{ "sourceName": "Topic" }, { "sourceName": "Overlays", "isGroup": true }, scene("Common", true), scene("Off", false)],
+                // Common and Loop hold each other.
+                "Common": [scene("Loop", true)], "Loop": [{ "sourceName": "Poll copy" }, scene("Common", true)],
+                "Off": [{ "sourceName": "Timer" }], "Break": [{ "sourceName": "Back soon" }], "Other": [{ "sourceName": "Song" }]
+            },
+            "inputs": { "Topic": url("topic"), "Counter": url("counter"), "Poll copy": url("poll-k3x9"), "Timer": url("timer"), "Back soon": url("screen?id=brb"), "Song": url("song") }
+        })).await;
+        obs.ready().await.unwrap();
+        let ask = async |key: &str, anywhere: bool| {
+            let r = seen(&obs, 7450, &json!({ "key": key, "anywhere": anywhere })).await.unwrap();
+            (r["state"].as_str().unwrap().to_string(), r["scene"].as_str().unwrap().to_string())
+        };
+        let is = |state: &str, scene: &str| (state.to_string(), scene.to_string());
+        for (key, state, place) in [("topic", "shown", "Game"), ("counter", "shown", "Game"), ("poll", "shown", "Game"), ("timer", "hidden", "Off"), ("song", "missing", "Game"), ("credits", "missing", "Game")] {
+            assert_eq!(ask(key, false).await, is(state, place), "{key}");
+        }
+        assert_eq!(ask("screen?id=brb", true).await.0, "shown");
+        assert_eq!(ask("screen?id=ending", true).await.0, "missing");
+        world.lock().unwrap()["scenes"]["Game"][0]["sceneItemEnabled"] = json!(false);
+        assert_eq!(ask("topic", false).await, is("hidden", "Game"));
+        assert_eq!(seen(&obs, 7450, &json!({ "key": "nope" })).await, Err((400, "invalid")));
+        let closed = ObsLink::start(std::path::Path::new("."), Some("ws://127.0.0.1:1".into()), None, Arc::new(|| None));
+        assert!(seen(&closed, 7450, &json!({ "key": "poll" })).await.is_err());
+        assert_eq!(replay(&closed).await.0, "closed");
+    }
+
+    #[tokio::test]
+    async fn saves_the_replay_only_when_obs_keeps_one() {
+        // What was saved last, and what the next save gives.
+        let (obs, world) = fake("pw", json!({ "replay": null })).await;
+        obs.ready().await.unwrap();
+        assert_eq!(replay(&obs).await, ("off", String::new()));
+        world.lock().unwrap()["replay"] = json!(["D:/old.mkv", "D:/new.mkv"]);
+        assert_eq!(replay(&obs).await, ("saved", "D:/new.mkv".into()));
+        // OBS says yes and no new file shows up: the old one isn't this moment's.
+        assert_eq!(replay_within(&obs, 2).await, ("unsure", String::new()));
+    }
+
+    #[test]
+    fn only_extra_streams_count_as_outputs() {
+        let o = |name: &str, kind: &str| json!({ "outputName": name, "outputKind": kind, "outputActive": true });
+        let list = json!({ "outputs": [o("adv_stream", "rtmp_output"), o("Replay Buffer", "replay_buffer"), o("adv_file_output", "ffmpeg_muxer"), o("virtualcam_output", "virtualcam_output"), o("Vertical", "rtmp_output")] });
+        assert_eq!(extras(&list), [("Vertical".to_string(), true)]);
     }
 
     #[tokio::test]

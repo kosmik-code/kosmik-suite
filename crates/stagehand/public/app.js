@@ -327,11 +327,12 @@ function renderBoard(force = false) {
 /** Close question, profile switcher, the two start buttons and what the start is doing. */
 function renderStarter(cfg, eng, force) {
   const prompt = S.close_prompt;
+  const wait = S.close_wait;
   const busy = boardBusy(eng);
   const locked = busy || acting;
   const active = activeProfile(cfg);
   const pf = S.preflight;
-  const sig = JSON.stringify([eng.chain, busy, acting, prompt, cfg.apps.map((a) => [a.id, a.name]), cfg.profiles.map((p) => [p.id, p.name]), active.id,
+  const sig = JSON.stringify([eng.chain, busy, acting, prompt, wait, cfg.apps.map((a) => [a.id, a.name]), cfg.profiles.map((p) => [p.id, p.name]), active.id,
     pf?.ran_at_ms, pf?.items?.map((i) => i.status), checking, S.skip_next, getLanguage()]);
   if (sig === starterSig && !force) return;
   starterSig = sig;
@@ -355,6 +356,15 @@ function renderStarter(cfg, eng, force) {
           h("div", { class: "actions" },
             h("button", { type: "button", class: "primary", "data-key": "close-yes", text: t("close.yes"), onclick: () => answerClose(true) }),
             h("button", { type: "button", "data-key": "close-no", text: t("close.no"), onclick: () => answerClose(false) })))
+      : null,
+    wait
+      ? h("div", { class: "close-prompt" },
+          h("strong", { role: "status", text: t("close.title") }),
+          h("p", { class: "msg", id: "close-wait-left", "data-until": String(wait.until_ms), text: closesIn(wait.until_ms) }),
+          h("ul", {}, ...wait.ids.map((id) => h("li", { text: name(id) }))),
+          h("div", { class: "actions" },
+            h("button", { type: "button", class: "primary", "data-key": "wait-keep", text: t("close.keep"), onclick: () => answerClose(false, "wait") }),
+            h("button", { type: "button", "data-key": "wait-now", text: t("close.now"), onclick: () => answerClose(true, "wait") })))
       : null,
     h("div", { class: "starter-controls" },
       cfg.profiles.length > 1
@@ -506,8 +516,12 @@ function sinceText(ms) {
   return t("board.since.hour", { h: Math.floor(m / 60), m: m % 60 });
 }
 
+const closesIn = (until) => t("close.wait", { n: Math.max(0, Math.ceil((until - Date.now()) / 1000)) });
+
 /** On every poll: the relative times move on without rebuilding the rows. */
 function updateSince() {
+  const left = $("#close-wait-left");
+  if (left) left.textContent = closesIn(Number(left.dataset.until));
   document.querySelectorAll("#board time[data-since]").forEach((el) => {
     const text = sinceText(Number(el.dataset.since));
     if (el.textContent !== text) el.textContent = text;
@@ -581,10 +595,10 @@ async function forceClose(a, r) {
     t("board.did.close", { name: a.name }), a.name);
 }
 
-/** The answer to "OBS closed: close the programs Stagehand opened?". */
-async function answerClose(close) {
+/** The answer to "OBS closed: close the programs Stagehand opened?", or ("wait") while they wait to be closed. */
+async function answerClose(close, which = "answer") {
   try {
-    await api("/api/close/answer", "POST", { close });
+    await api(`/api/close/${which}`, "POST", { close });
     toast(t(close ? "close.closing" : "close.kept"));
   } catch (e) {
     const busy = e.data?.error === CLOSING_ERR ? "status.closingErr" : "status.busyErr";
@@ -1163,7 +1177,7 @@ let settingsSig = "";
 /** { obs, preflight } once the user changed something and until it's saved or undone. */
 let settingsDraft = null;
 let settingsErrors = [];
-const SETTINGS_FIELDS = ["obs.path", "obs.args", "obs.on_close", "preflight.min_free_gb", "preflight.drive"];
+const SETTINGS_FIELDS = ["obs.path", "obs.args", "obs.on_close", "obs.close_wait_secs", "preflight.min_free_gb", "preflight.drive"];
 
 function renderSettings(force = false) {
   const cfg = S?.config;
@@ -1202,6 +1216,7 @@ function renderSettings(force = false) {
         radios("obs-on-close", t("settings.onClose"), ["leave", "close", "ask"].map((k) => [k, t(`settings.onClose.${k}`)]), d.obs.on_close, (v) => set("obs.on_close", v)),
         h("span", { class: "hint", text: t("settings.onCloseHint") }),
         ...(errs["obs.on_close"] ?? []).map((m) => h("span", { class: "hint tone-bad", text: m }))),
+      field("obs.close_wait_secs", t("settings.closeWait"), h("input", { type: "number", min: "0", max: "120", step: "1", value: String(d.obs.close_wait_secs), oninput: (e) => set("obs.close_wait_secs", whole(e.target.value)) }), t("settings.closeWaitHint"), errs),
       h("h3", { text: t("settings.preflight") }),
       h("div", { class: "settings-pair" },
         field("preflight.min_free_gb", t("settings.minFree"), h("input", { type: "number", min: "0", max: "10000", step: "1", value: String(d.preflight.min_free_gb), oninput: (e) => set("preflight.min_free_gb", whole(e.target.value)) }), t("settings.minFreeHint"), errs),

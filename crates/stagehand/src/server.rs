@@ -169,6 +169,7 @@ impl AppState {
             "obs": self.engine.obs_view(),
             "engine": self.engine.view(),
             "close_prompt": self.engine.prompt_view(),
+            "close_wait": self.engine.waiting_view(),
             "skip_next": self.engine.skip_next(),
             "preflight": self.preflight.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         })
@@ -334,6 +335,11 @@ impl AppState {
             ("POST", ["close", "answer"]) => {
                 let body = read_json(req).await?;
                 self.started(self.engine.answer_close(body.get("close").and_then(Value::as_bool)))
+            }
+            // The same while they wait for OBS to come back.
+            ("POST", ["close", "wait"]) => {
+                let body = read_json(req).await?;
+                self.started(self.engine.answer_wait(body.get("close").and_then(Value::as_bool)))
             }
             ("POST", ["start", "everything"]) => self.started(self.engine.start_everything()),
             ("POST", ["start", "programs"]) => self.started(self.engine.start_programs()),
@@ -821,9 +827,10 @@ pub mod tests {
         let token = serde_json::from_slice::<Value>(&c.disk()).unwrap()["hooks_token"].as_str().unwrap().to_string();
         assert!(token.len() >= 32);
         let before = c.config().await;
+        c.refused(M::PUT, "/api/settings", json!({ "obs": { "close_wait_secs": 121 } }), 400, "obs.close_wait_secs: out_of_range").await;
         let body = json!({ "obs": { "on_close": "ask", "args": ["--startreplaybuffer"] }, "preflight": { "min_free_gb": 50, "drive": "D:" } });
         let cfg = c.ok(M::PUT, "/api/settings", Some(body)).await;
-        assert_eq!(cfg["obs"], json!({ "path": before["obs"]["path"], "args": ["--startreplaybuffer"], "on_close": "ask" }));
+        assert_eq!(cfg["obs"], json!({ "path": before["obs"]["path"], "args": ["--startreplaybuffer"], "on_close": "ask", "close_wait_secs": 30 }));
         assert_eq!(cfg["preflight"], json!({ "min_free_gb": 50, "drive": "D:" }));
         let cfg = c.ok(M::PUT, "/api/settings", Some(json!({ "preflight": { "min_free_gb": 0 } }))).await;
         assert_eq!(cfg["preflight"], json!({ "min_free_gb": 0, "drive": "D:" }));
@@ -895,6 +902,8 @@ pub mod tests {
         assert_eq!(status, 200);
         assert_eq!((s["close_prompt"].clone(), s["engine"]["apps"][0]["state"].as_str()), (Value::Null, Some("running")));
         assert_eq!(c.json(M::POST, "/api/close/answer", Some(json!({ "close": false }))).await.0, 409);
+        // The same with "close": they wait for OBS first, and the page can call it off.
+        assert_eq!(c.json(M::POST, "/api/close/wait", Some(json!({ "close": false }))).await.0, 409);
         // Closing one program by hand answers with the state; nothing else runs meanwhile.
         let (status, s) = c.json(M::POST, "/api/apps/tool/close", None).await;
         assert_eq!((status, s["engine"]["apps"][0]["state"].as_str()), (200, Some("closing")));

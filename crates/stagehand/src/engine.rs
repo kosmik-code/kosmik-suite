@@ -93,8 +93,19 @@ struct Inner {
     restarts: HashMap<String, u32>,
     /// "Ask me": what would be closed, until it is answered or OBS opens again.
     prompt: Option<Prompt>,
+    /// OBS closed and these close soon, unless it opens again first.
+    waiting: Option<Waiting>,
+    /// What the last OBS closing was to close or ask about and nobody has decided yet. OBS opening again
+    /// (a quick restart) leaves these Stagehand's, so the next closing still takes care of them.
+    due: HashSet<String>,
     /// The next time OBS opens, the programs are not started (once; a test session). Not saved.
     skip_next: bool,
+}
+
+struct Waiting {
+    /// In closing order.
+    ids: Vec<String>,
+    until_ms: u64,
 }
 
 struct Prompt {
@@ -153,13 +164,18 @@ impl Inner {
         self.obs_seq = ticket;
         let was = self.obs.replace(open);
         if open && was != Some(true) {
-            // A new OBS session: nothing started before it is Stagehand's to close or restart.
+            // A new OBS session: nothing started before it is Stagehand's to close or restart, except
+            // what was still waiting to be closed with the last one.
             self.session += 1;
-            self.launched.clear();
+            let kept: HashSet<String> = std::mem::take(&mut self.due).into_iter().filter(|id| self.launched.contains(id) && self.tracked(id).is_some()).collect();
+            self.launched = kept;
             self.asked.clear();
             self.restarts.clear();
             if self.prompt.take().is_some() {
                 log("OBS opened again before the close question was answered: nothing was closed");
+            }
+            if self.waiting.take().is_some() {
+                log("OBS opened again in time: the programs stay open");
             }
         }
         Some(was)
@@ -180,6 +196,13 @@ fn put(i: &mut Inner, id: &str, state: &'static str, pid: Option<u32>, message: 
         // Nothing of it runs anymore: if it shows up again, Stagehand didn't start that one.
         i.launched.remove(id);
     }
+}
+
+/// "studio.youtube.com" of a web address.
+fn site(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.rsplit('@').next().unwrap_or("")
 }
 
 fn is_obs(p: &Proc) -> bool {
@@ -388,10 +411,14 @@ impl Engine {
 
     /// The watcher saw OBS close: per program Stagehand started in this session, leave it, close it, or
     /// ask (the general setting unless the program has its own), last started first.
+    /// The ones to close get `close_wait_secs` first: restarting OBS must not take them down.
     fn obs_closed(self: &Arc<Self>) {
         let c = self.config.get();
+        let wait = c.obs.close_wait_secs;
         let (close, ask, session) = {
-            let i = self.lock();
+            let mut i = self.lock();
+            // A run queued for an OBS that is gone again.
+            i.pending = false;
             let (mut close, mut ask) = (Vec::new(), Vec::new());
             for a in i.ours_last_first(&c.apps) {
                 match if a.on_obs_close == "default" { c.obs.on_close.as_str() } else { a.on_obs_close.as_str() } {
@@ -400,11 +427,15 @@ impl Engine {
                     _ => {}
                 }
             }
+            i.due = close.iter().chain(&ask).cloned().collect();
+            if wait > 0 && !close.is_empty() {
+                i.waiting = Some(Waiting { ids: close.clone(), until_ms: now_ms() + u64::from(wait) * 1000 });
+            }
             (close, ask, i.session)
         };
         log(match (close.is_empty(), ask.is_empty()) {
             (true, true) => "OBS closed".to_string(),
-            _ => format!("OBS closed: closing [{}], asking about [{}]", close.join(", "), ask.join(", ")),
+            _ => format!("OBS closed: closing [{}] in {wait} s, asking about [{}]", close.join(", "), ask.join(", ")),
         });
         if !ask.is_empty() {
             self.lock().prompt = Some(Prompt { ids: ask, since_ms: now_ms() });
@@ -413,10 +444,65 @@ impl Engine {
                 notify();
             }
         }
-        if !close.is_empty() {
-            let taken = self.try_take(true, None, &|_| true) == Some(true);
-            self.close_in_turn(close, session, taken, true);
+        if close.is_empty() {
+            return;
         }
+        if wait == 0 {
+            let taken = self.try_take(true, None, &|_| true) == Some(true);
+            return self.close_in_turn(close, session, taken, true);
+        }
+        let e = self.clone();
+        self.rt.spawn(async move {
+            sleep(Duration::from_secs(wait.into())).await;
+            // OBS may have opened since the last look.
+            e.tick().await;
+            let ids = {
+                let mut i = e.lock();
+                if i.session != session {
+                    return;
+                }
+                // Gone: answered on the page, or closed by Stop all.
+                let Some(w) = i.waiting.take() else { return };
+                w.ids
+            };
+            log("OBS didn't open again: closing the programs");
+            let taken = e.try_take(true, None, &move |i| i.session == session) == Some(true);
+            e.close_in_turn(ids, session, taken, true);
+        });
+    }
+
+    /// The answer while the programs wait to be closed: now, or not at all. Nothing waiting 409, a
+    /// non-boolean answer 400, "now" while the slot is busy 409 (they go on waiting).
+    pub fn answer_wait(self: &Arc<Self>, close: Option<bool>) -> Result<(), StartError> {
+        let mut i = self.lock();
+        if i.waiting.is_none() {
+            return Err(StartError::NoPrompt);
+        }
+        let Some(close) = close else { return Err(StartError::Invalid("close: invalid_type".into())) };
+        if close && let Some(e) = i.busy_err() {
+            return Err(e);
+        }
+        let ids = i.waiting.take().map(|w| w.ids).unwrap_or_default();
+        if !close {
+            i.due.retain(|id| !ids.contains(id));
+            drop(i);
+            log(format!("Told to keep them open: [{}]", ids.join(", ")));
+            return Ok(());
+        }
+        i.take_close_slot();
+        let session = i.session;
+        drop(i);
+        log(format!("Told not to wait: closing [{}]", ids.join(", ")));
+        self.close_in_turn(ids, session, true, true);
+        Ok(())
+    }
+
+    /// `{ids, until_ms}` while programs wait to be closed, else null.
+    pub fn waiting_view(&self) -> Value {
+        let i = self.lock();
+        let Some(w) = &i.waiting else { return Value::Null };
+        let ids: Vec<&String> = w.ids.iter().filter(|id| i.tracked(id).is_some()).collect();
+        if ids.is_empty() { Value::Null } else { json!({ "ids": ids, "until_ms": w.until_ms }) }
     }
 
     /// Closes these programs one after another in the background, in the slot (`taken`: already held),
@@ -443,6 +529,7 @@ impl Engine {
                         log(format!("{id}: not the copy Stagehand started anymore; left open"));
                         continue;
                     }
+                    i.due.remove(&id);
                     i.mark_closing(&id)
                 };
                 if let Some(pid) = pid {
@@ -663,7 +750,8 @@ impl Engine {
         }
         let Some(close) = close else { return Err(StartError::Invalid("close: invalid_type".into())) };
         if !close {
-            i.prompt = None;
+            let ids = i.prompt.take().map(|p| p.ids).unwrap_or_default();
+            i.due.retain(|id| !ids.contains(id));
             drop(i);
             log("Close question answered: they stay open");
             return Ok(());
@@ -698,6 +786,8 @@ impl Engine {
             log("Stop all: nothing Stagehand started is running");
             return Ok(ids);
         }
+        // All of them now, not in a while.
+        i.waiting = None;
         i.take_close_slot();
         let session = i.session;
         drop(i);
@@ -726,9 +816,10 @@ impl Engine {
             return log("OBS opened: the programs are not started this time (skip once was on)");
         }
         if i.busy {
-            let queued = std::mem::replace(&mut i.pending, true);
+            i.pending = true;
+            let what = if i.closing { "programs are being closed" } else { "a start is running" };
             drop(i);
-            return log(if queued { "OBS opened again while a start is running: the profile still runs once after it" } else { "OBS opened while a start is running: the profile runs right after it" });
+            return log(format!("OBS opened while {what}: the profile runs once right after it"));
         }
         i.take_slot(None, false);
         drop(i);
@@ -751,10 +842,11 @@ impl Engine {
     /// Frees the start slot, or hands it to the profile run OBS opening asked for meanwhile.
     fn end(self: &Arc<Self>) {
         let mut i = self.lock();
-        if std::mem::take(&mut i.pending) {
+        if std::mem::take(&mut i.pending) && i.obs == Some(true) {
+            let what = if i.closing { "close" } else { "start" };
             i.take_slot(None, false);
             drop(i);
-            log("OBS opened during that start: starting the profile now");
+            log(format!("OBS opened during that {what}: starting the profile now"));
             return self.chain_profile();
         }
         i.busy = false;
@@ -921,11 +1013,12 @@ impl Engine {
             self.lock().step = Some(app.id.clone());
             self.launch(&app).await;
         }
-        for url in pages {
+        for (n, url) in pages.into_iter().enumerate() {
             let os = self.os.clone();
-            let page = url.clone();
-            let opened = tokio::task::spawn_blocking(move || os.open_page(&page)).await.unwrap_or(false);
-            log(if opened { format!("Opened {url}") } else { format!("Couldn't open {url}") });
+            // Only the site: the rest of an address can hold a private key (a chat pop-out).
+            let page = format!("page {} ({})", n + 1, site(&url));
+            let opened = tokio::task::spawn_blocking(move || os.open_page(&url)).await.unwrap_or(false);
+            log(if opened { format!("Opened {page}") } else { format!("Couldn't open {page}") });
         }
         log("start finished");
     }
@@ -940,6 +1033,14 @@ impl Engine {
 
     /// Starts one program: skipped when it already runs, at most one retry, failed with a reason.
     async fn launch(&self, app: &App) {
+        {
+            // Started by hand while it waited to be closed: wanted after all.
+            let mut i = self.lock();
+            if let Some(w) = &mut i.waiting {
+                w.ids.retain(|id| *id != app.id);
+                i.due.remove(&app.id);
+            }
+        }
         let mut why = "spawn_failed";
         let mut last = None;
         let attempts = if app.run_as_admin { 1 } else { 2 };
@@ -1087,6 +1188,8 @@ mod tests {
         cfg.update(|c| {
             c.obs.path = OBS.into();
             c.obs.args = vec!["--startreplaybuffer".into()];
+            // The tests of the wait set their own.
+            c.obs.close_wait_secs = 0;
             for a in apps {
                 c.add_app(a);
             }
@@ -1614,6 +1717,134 @@ mod tests {
             assert_eq!(t.e.answer_close(Some(true)), Err(StartError::NoPrompt));
             assert_eq!(t.os.kills(), Vec::<u32>::new());
         }
+    }
+
+    /// Two programs Stagehand started, set to close 30 s after OBS does, and OBS just closed.
+    async fn waiting() -> T {
+        let t = setup(vec![app("a", "process", "", 5), app("b", "process", "", 5)]);
+        t.cfg.update(|c| Ok((c.obs.on_close, c.obs.close_wait_secs) = ("close".into(), 30))).unwrap();
+        t.e.tick().await;
+        let obs = t.open_obs().await;
+        t.close_obs(obs).await;
+        assert_eq!(t.e.waiting_view()["ids"], json!(["b", "a"]), "last started first");
+        t
+    }
+    async fn seconds(t: &T, n: u64) {
+        for _ in 0..n {
+            sleep(Duration::from_secs(1)).await;
+            t.e.tick().await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_obs_restart_closes_nothing_and_the_programs_still_close_the_next_time() {
+        let t = waiting().await;
+        let (a, b) = (pid_of(&t, "a"), pid_of(&t, "b"));
+        seconds(&t, 23).await;
+        assert!(t.os.closes().is_empty());
+        let obs = t.open_obs().await;
+        assert_eq!(t.e.waiting_view(), Value::Null);
+        seconds(&t, 20).await;
+        assert!(t.os.closes().is_empty(), "the first wait is over for good");
+        assert_eq!([t.os.count(&path("a")), t.os.count(&path("b"))], [1, 1], "no second copies");
+        t.close_obs(obs).await;
+        seconds(&t, 29).await;
+        assert!(t.os.closes().is_empty());
+        seconds(&t, 2).await;
+        t.e.idle().await;
+        assert_eq!(t.os.closes(), [b, a]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn obs_coming_back_right_when_the_wait_ends_is_seen_in_time() {
+        let t = waiting().await;
+        sleep(Duration::from_millis(29_500)).await;
+        t.os.add("obs64.exe", Some(OBS));
+        sleep(Duration::from_secs(5)).await;
+        t.e.idle().await;
+        assert!(t.os.closes().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_wait_can_be_skipped_or_called_off() {
+        let t = waiting().await;
+        let (a, b) = (pid_of(&t, "a"), pid_of(&t, "b"));
+        assert_eq!(t.e.answer_wait(None), Err(StartError::Invalid("close: invalid_type".into())));
+        t.e.answer_wait(Some(true)).unwrap();
+        t.e.idle().await;
+        assert_eq!(t.os.closes(), [b, a]);
+        assert_eq!(t.e.answer_wait(Some(true)), Err(StartError::NoPrompt));
+
+        let t = waiting().await;
+        t.e.answer_wait(Some(false)).unwrap();
+        seconds(&t, 60).await;
+        assert!(t.os.closes().is_empty());
+        assert_eq!((t.state("a").0.as_str(), t.e.waiting_view()), ("running", Value::Null));
+
+        let t = waiting().await;
+        t.e.stop_all().unwrap();
+        t.e.idle().await;
+        seconds(&t, 60).await;
+        assert_eq!(t.os.closes().len(), 2, "Stop all closes them at once, and once");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_someone_opens_during_the_wait_is_theirs() {
+        let t = waiting().await;
+        // a closes and is opened again by hand; b is started again from the page.
+        t.os.exit(pid_of(&t, "a"));
+        seconds(&t, 2).await;
+        t.os.add("a.exe", Some(&path("a")));
+        t.e.start_app("b").unwrap();
+        t.e.idle().await;
+        seconds(&t, 60).await;
+        assert!(t.os.closes().is_empty());
+        let t = waiting().await;
+        t.os.exit(pid_of(&t, "a"));
+        seconds(&t, 2).await;
+        t.os.add("a.exe", Some(&path("a")));
+        let b = pid_of(&t, "b");
+        let obs = t.open_obs().await;
+        t.close_obs(obs).await;
+        seconds(&t, 32).await;
+        t.e.idle().await;
+        assert_eq!(t.os.closes(), [b]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_question_keeps_the_programs_stagehands() {
+        let t = setup(vec![app("a", "process", "", 5)]);
+        t.on_obs_close("ask");
+        t.e.tick().await;
+        let obs = t.open_obs().await;
+        t.close_obs(obs).await;
+        let obs = t.open_obs().await;
+        t.close_obs(obs).await;
+        assert_eq!(t.e.prompt_view()["ids"], json!(["a"]), "asked again");
+        // "Leave them open" settles it.
+        t.e.answer_close(Some(false)).unwrap();
+        let obs = t.open_obs().await;
+        t.close_obs(obs).await;
+        assert_eq!(t.e.prompt_view(), Value::Null);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queued_start_is_dropped_when_obs_closes_again() {
+        let t = setup(vec![app("a", "process", "", 5), app("slow", "delay", "5", 30)]);
+        t.e.tick().await;
+        t.e.start_app("slow").unwrap();
+        let obs = t.os.add("obs64.exe", Some(OBS));
+        t.e.tick().await;
+        t.os.exit(obs);
+        t.e.tick().await;
+        t.e.idle().await;
+        assert_eq!(t.os.count(&path("a")), 0);
+    }
+
+    #[test]
+    fn the_log_names_only_the_site_of_a_page() {
+        assert_eq!(site("https://me:key@chat.example.com/popout?token=x"), "chat.example.com");
+        assert_eq!(site("http://127.0.0.1:7450#a"), "127.0.0.1:7450");
     }
 
     #[tokio::test(start_paused = true)]

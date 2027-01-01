@@ -97,12 +97,14 @@ pub struct Obs {
     pub args: Vec<String>,
     /// "leave" | "close" | "ask"
     pub on_close: String,
+    /// How long OBS has to come back before the programs are closed. 0: at once.
+    pub close_wait_secs: u32,
 }
 
 impl Default for Obs {
     fn default() -> Self {
         let path = if Path::new(DEFAULT_OBS_PATH).is_file() { DEFAULT_OBS_PATH.to_string() } else { String::new() };
-        Obs { path, args: Vec::new(), on_close: "leave".into() }
+        Obs { path, args: Vec::new(), on_close: "leave".into(), close_wait_secs: 30 }
     }
 }
 
@@ -301,6 +303,9 @@ impl ConfigData {
         }
         if !["leave", "close", "ask"].contains(&self.obs.on_close.as_str()) {
             errs.push("obs.on_close: invalid_choice".into());
+        }
+        if self.obs.close_wait_secs > 120 {
+            errs.push("obs.close_wait_secs: out_of_range".into());
         }
         if self.preflight.min_free_gb > 10000 {
             errs.push("preflight.min_free_gb: out_of_range".into());

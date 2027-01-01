@@ -428,6 +428,8 @@ function forUs(m, o) {
   return !!m.test && !Object.entries(settings().copies).some(([k, c]) => kindOf(k) === 'alert' && c.set[group]);
 }
 function alert() {
+  // A copy that was deleted, in a source OBS still has: it isn't the one that shows them anymore.
+  if (!settings().own[id]) { present(null, () => {}); return; }
   const o = settings().alert;
   const a = preview ? { shownAt:1, item:{ key:'s', kind:'event', type:'resub', source:'Twitch', author:'NoahPlays', count:8, text:'¡Ocho meses ya! Kappa' } } : state.live.alert;
   const m = a?.item && (preview || forUs(a.item, o)) ? a.item : null;
@@ -594,7 +596,8 @@ const flying = new Set(), recent = [];
 let nextSample = 0;
 function fly(content) {
   const o = settings().emotes;
-  if (flying.size >= o.limit) return;
+  // The rest of a wave comes later: the chat may have been hidden meanwhile.
+  if (flying.size >= o.limit || !preview && state.live.chatHidden) return;
   const e = element('div', '', 'fly');
   e.append(content);
   e.style.fontSize = o.size * (.75 + Math.random() * .5) + 'px';
@@ -607,7 +610,7 @@ function fly(content) {
   e.animate(still ? [{ opacity:0 }, { opacity:1, offset:.1 }, { opacity:1, offset:.85 }, { opacity:0 }] : [
     { transform:'translate(0, 100%) scale(.4)', opacity:0 }, { transform:`translate(${sway * .3}px, ${-up * .1}px) scale(1.08)`, opacity:1, offset:.12 },
     { transform:`translate(${-sway * .5}px, ${-up * .5}px) rotate(${turn}deg)`, opacity:1, offset:.6 }, { transform:`translate(${sway}px, ${-up * .96}px) rotate(${-turn}deg)`, opacity:0 }
-  ], { duration:still ? 3000 : 4500 + Math.random() * 2500, easing:'linear' }).finished.finally(() => { flying.delete(e); e.remove(); });
+  ], { duration:still ? 3000 : 4500 + Math.random() * 2500, easing:'linear' }).finished.catch(() => {}).finally(() => { flying.delete(e); e.remove(); });
 }
 function flyFrom(m) {
   if (m.kind !== 'chat' || m.test || m.removed || m.vote || state.live.chatHidden || !visible(m, options()) || Date.now() - m.at > 5000) return;
@@ -626,6 +629,7 @@ function flyFrom(m) {
   }
 }
 function emotes() {
+  if (!preview && state.live.chatHidden) for (const e of flying) { e.getAnimations().forEach(a => a.cancel()); e.remove(); }
   if (preview && Date.now() > nextSample) { nextSample = Date.now() + 500; fly(document.createTextNode(['🎮', '💜', '😂', '🔥', '🐸', '👏'][Math.floor(Math.random() * 6)])); }
 }
 

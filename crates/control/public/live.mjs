@@ -30,7 +30,7 @@ function sure(b, question, act) {
   return b;
 }
 
-export function mountLive(state, go, panes) {
+export function mountLive(state, go, panes, obs) {
   const seen = {}, was = {};
   let waiting = false, reply = null, targets = new Set(platforms), dropped = new Set(), hide = new Set(), updating = '', names = [];
 
@@ -246,6 +246,7 @@ export function mountLive(state, go, panes) {
       if (['poll', 'timer', 'chat'].includes(dockOpen)) more = false;
     }
     panels();
+    if (shows[name] && showing(name)) unseen(name);
     if (dockOpen === name || open.includes(name)) byId('panel-' + name).querySelector('.body input, .body select')?.focus({ preventScroll:true });
   }
   for (const b of document.querySelectorAll('[data-panel]')) b.onclick = () => toggle(b.dataset.panel);
@@ -264,6 +265,40 @@ export function mountLive(state, go, panes) {
     else document.querySelector('.top').append(byId('views'));
     panels();
   }
+
+  // ---------- can viewers see it? ----------
+  // What each tool puts on stream, and whether it goes in a scene of its own instead of the one on stream.
+  const shows = {
+    poll:() => ['poll'], topic:() => ['topic'], counter:() => state.settings.overlays.counters.length ? ['counter'] : [], wrap:() => ['credits', true],
+    timer:() => byId('timerScreen').value === 'timer' ? ['timer'] : ['screen?id=' + byId('timerScreen').value, true]
+  };
+  const showing = name => !panelOf(document.querySelector(`[data-panel="${name}"].fold`)).classList.contains('closed');
+  const looked = {};
+  async function unseen(name) {
+    if (!shows[name] || !state.ready) return;
+    const at = looked[name] = Date.now(), [key, anywhere = false] = shows[name]();
+    const r = key ? await post('obs', { do:'seen', key, anywhere }) : {};
+    if (looked[name] !== at) return;
+    const body = byId('panel-' + name).querySelector('.body');
+    body.querySelector('.unseen')?.remove();
+    // With OBS closed there is nothing to say. Nothing here keeps a tool from being used.
+    if (!['missing', 'hidden'].includes(r.state)) return;
+    const note = element('div', '', 'unseen');
+    note.setAttribute('role', 'status');
+    note.append(element('span', t(r.state === 'hidden' ? 'unseen.hidden' : anywhere ? 'unseen.nowhere' : 'unseen.missing', { scene:r.scene })));
+    if (r.state === 'missing') note.append(anywhere ? button(t('obs.add'), () => obs.open(key), 'small') : button(t('unseen.add', { scene:r.scene }), async () => {
+      const added = await obs.put(r.scene, [key]);
+      if (added.error) return toast(t('obs.failed', { why:why(added.error) }), 'bad');
+      toast(t('unseen.added', { scene:r.scene }));
+      unseen(name);
+    }, 'small'));
+    body.prepend(note);
+  }
+  for (const name of Object.keys(shows)) byId('panel-' + name).querySelector('.body').addEventListener('click', e => {
+    // Panels stay open while scenes change, so look again when one is used.
+    if (e.target.closest('button') && !e.target.closest('.unseen') && Date.now() - (looked[name] || 0) > 5000) unseen(name);
+  });
+  byId('timerScreen').onchange = () => unseen('timer');
 
   // ---------- topic, counters, credits ----------
   byId('topicShow').onclick = async () => {
@@ -334,12 +369,14 @@ export function mountLive(state, go, panes) {
     if (r.error) toast(why(r.error), 'warn');
   };
   byId('moment').onclick = async () => {
+    // Twitch and OBS can take a while: the next moment doesn't wait for them, a double click does.
     byId('moment').disabled = true;
+    setTimeout(() => { byId('moment').disabled = false; }, 2000);
     const r = await post('moment');
-    byId('moment').disabled = false;
     if (r.error === 'not_saved' || r.error === 'control_offline') return toast(why(r.error), 'bad');
-    toast(t('moment.saved') + ' ' + (r.error ? t('moment.local', { why:why(r.error) })
-      : [r.marker && t('moment.marker'), r.clip && t('moment.clip')].filter(Boolean).join(' ')), r.error ? 'warn' : 'ok');
+    const where = r.error ? t('moment.local', { why:why(r.error) }) : [r.marker && t('moment.marker'), r.clip && t('moment.clip')].filter(Boolean).join(' ');
+    const replay = { saved:'moment.replay', off:'moment.replay.off', unsure:'moment.replay.unsure', failed:'moment.replay.unsure' }[r.replay];
+    toast([t('moment.saved') + (where && ' ' + where), replay && t(replay)].filter(Boolean).join('. '), r.error ? 'warn' : 'ok');
   };
   byId('hideChat').onclick = () => hideChat(!state.live.chatHidden);
 
@@ -353,6 +390,9 @@ export function mountLive(state, go, panes) {
   const timer = body => tried(post('timer', { screen:byId('timerScreen').value, ...body }));
   byId('raidStop').onclick = async () => report(await post('twitch', { do:'unraid' }), t('done.unraid'));
   byId('clips').onchange = async e => { if (!await tried(save({ clip:e.target.checked }))) byId('clips').checked = state.settings.clip; };
+  byId('replay').onchange = async e => { if (!await tried(save({ replay:e.target.checked }))) byId('replay').checked = state.settings.replay; };
+  // The list doesn't change under somebody writing a note. It catches up when they leave it.
+  byId('moments').addEventListener('focusout', () => setTimeout(() => { if (state.ready && !byId('moments').contains(document.activeElement)) moments(); }));
 
   function moments() {
     const box = byId('moments');
@@ -366,17 +406,22 @@ export function mountLive(state, go, panes) {
       note.value = m.note;
       note.placeholder = m.game || '…';
       note.setAttribute('aria-label', stamp(m));
-      note.onchange = () => tried(save({ moments:state.settings.moments.map(x => x.at === m.at ? { ...x, note:note.value } : x) }));
+      note.onchange = () => { state.settings.moments = state.settings.moments.map(x => x.at === m.at ? { ...x, note:note.value } : x); tried(save({ moments:state.settings.moments })); };
       row.append(element('time', stamp(m), 'num'), note);
       if (/^https:\/\//.test(m.clip)) {
         const a = element('a', t('moment.open'));
         a.href = m.clip; a.target = '_blank'; a.rel = 'noopener noreferrer';
         row.append(a);
       }
+      if (m.replay) {
+        const b = button(t('moment.file'), () => copy(m.replay, b, t('copied'), t('copy.failed')), 'link');
+        b.title = m.replay;
+        row.append(b);
+      }
       box.append(row);
     }
     const actions = element('div', '', 'row');
-    const copyAll = button(t('moment.copy'), () => copy([...list].reverse().map(m => [stamp(m), m.note || m.game, m.clip].filter(Boolean).join(' ')).join('\n'), copyAll, t('copied'), t('copy.failed')), 'small');
+    const copyAll = button(t('moment.copy'), () => copy(state.settings.moments.map(m => [stamp(m), m.note || m.game, m.clip, m.replay?.split(/[\\/]/).pop()].filter(Boolean).join(' ')).join('\n'), copyAll, t('copied'), t('copy.failed')), 'small');
     const clear = sure(button(t('moment.clear'), null, 'small'), () => t('moment.clear.sure'), () => tried(save({ moments:[] })));
     actions.append(copyAll, clear);
     box.append(actions);
@@ -452,6 +497,8 @@ export function mountLive(state, go, panes) {
     else if (bot.action === 'ready' && bot.actionVersion < bot.latest) add('old', t('ban.old'), 'warn', [[t('ban.open'), () => go('setup')]]);
     if (state.live.chatHidden) add('chat', t('ban.chat'), 'bad', [[t('tool.show'), () => hideChat(false)]]);
     for (const p of dropped) add('drop' + p, t('ban.dropped', { platform:p }), 'bad');
+    for (const name of state.live.missing) add('output' + name, t('ban.output', { name:name.replace(/^Aitum .*?Output /i, '') }), 'bad', [
+      [t('ban.output.quiet'), () => tried(post('output', { do:'quiet', name }))], [t('ban.output.forget'), () => tried(post('output', { do:'forget', name }))]]);
     if (updating) add('updating', t('ban.updating', { name:updating }), 'ok');
     else if (bot.state === 'online' && bot.action === 'ready') {
       const s = suggestion();
@@ -525,6 +572,7 @@ export function mountLive(state, go, panes) {
     set('optHighlight', chat.highlight);
     set('optIgnore', chat.ignore.join(', '));
     set('clips', state.settings.clip);
+    set('replay', state.settings.replay);
     set('topicText', state.settings.overlays.topic.text);
     topicButton();
     counters();
@@ -562,6 +610,7 @@ export function mountLive(state, go, panes) {
         shared();
         fill();
         live();
+        for (const name of Object.keys(shows)) if (showing(name)) unseen(name);
       } else if (what === 'emotes') both('emotes', detail.source, detail.sets);
       else if (what === 'settings') shared();
       else if (what === 'live') live();

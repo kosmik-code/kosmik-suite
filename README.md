@@ -43,7 +43,8 @@ Do this before going live. Skip the sections you won’t use.
 - **Chat** combines all three platforms. Search messages, highlight a word or use **To answer** to catch up. Reply to one chat or send to several. Choose **Show on stream** to feature a question while you answer it.
 - **Activity** tracks follows, subs, raids and tips. Mark people you’ve thanked, replay an alert or pause alerts during a busy stretch.
 - **Stream info** lets you save presets for each game. Share a title or write a different one per channel. Check the proposed changes before updating. With Layouts on, switching games can suggest a preset.
-- In **Tools**, run a poll across all three chats, start a countdown or count wins. Press **Moment** to save a timestamp locally, with a Twitch marker and optional clip when available.
+- In **Tools**, run a poll across all three chats, start a countdown or count wins. Press **Moment** to save a timestamp locally, with a Twitch marker and optional clip when available. If OBS’s replay buffer is on, the moment saves the replay too. A tool tells you when viewers can’t see its overlay, and can add it to the scene on stream.
+- The **Live** page warns you when an extra OBS output that usually streams, such as a vertical one, isn’t running.
 
 **Kick** can’t show its current title here or confirm an update. Check your channel after sending. For **YouTube**, create or schedule the stream in YouTube Studio first. If several are ready, choose one under **YouTube stream**. YouTube titles can’t contain `<` or `>`. You can time out or ban a YouTube chatter, but you can’t delete an individual YouTube message from here.
 
@@ -93,7 +94,7 @@ Show everyone in your Discord call or just the person talking. Use Discord avata
 
 ## Programs
 
-Pick a profile for streaming or recording. When OBS opens, Programs starts the apps in that profile in order. It can wait for each one to be ready and open your dashboard afterward. Choose what closes when OBS exits.
+Pick a profile for streaming or recording. When OBS opens, Programs starts the apps in that profile in order. It can wait for each one to be ready and open your dashboard afterward. Choose what closes when OBS exits. Programs waits 30 seconds first, so restarting OBS leaves them open. Change the wait under **Settings**.
 
 Use **Pre-flight** to check OBS, Discord, disk space, internet and your programs. While live, watch the scene on air, bitrate and dropped frames. Restart an app from **Status** if it stops responding.
 
@@ -144,7 +145,7 @@ The window, docks and overlays are served on this PC. Settings live in `%APPDATA
 | Discord reports `Missing redirect_uri` | Check the redirect in **OAuth2** and click **Save Changes**. |
 | A section says its port is busy | Quit the old app from its tray icon, then press **Try again**. |
 
-For more detail, press **Win + R**, paste `%APPDATA%\Kosmik Suite` and open `kosmik-suite.log`. Review it for private information before sharing excerpts.
+For more detail, press **Win + R**, paste `%APPDATA%\Kosmik Suite` and open `kosmik-suite.log`. The logs of the six starts before it are kept beside it. Review them for private information before sharing excerpts.
 
 ## Run from source
 

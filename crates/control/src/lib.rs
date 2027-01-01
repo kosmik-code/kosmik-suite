@@ -95,7 +95,9 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
     std::fs::create_dir_all(&opts.data_dir).map_err(other)?;
 
     let (hub, commands) = hub::Hub::new(store::Store::load(&opts.data_dir), opts.credential, opts.bot_url);
+    let _ = hub.obs.set(opts.obs.clone());
     tokio::spawn(bot::run(hub.clone(), commands));
+    tokio::spawn(obs::watch(hub.clone(), opts.obs.clone()));
     tokio::spawn(follow_layouts(hub.clone(), opts.layouts_url));
     media::follow(&hub);
     let ticking = hub.clone();

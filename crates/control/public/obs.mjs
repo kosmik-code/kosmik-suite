@@ -13,6 +13,9 @@ export function mountObs({ groups, size, nameOf }) {
   };
   const reason = r => t('obs.failed', { why:why(r.error) });
 
+  const item = key => ({ key, name:'Kosmik · ' + nameFor(key), size:size(key.split('?')[0]) });
+  const put = (scene, keys) => post('obs', { do:'add', scene, items:keys.map(item) });
+
   async function open(key) {
     const obs = await post('obs', { do:'look' });
     if (obs.error) return toast(reason(obs), 'bad');
@@ -69,7 +72,7 @@ export function mountObs({ groups, size, nameOf }) {
     function count() { const n = wanted().length; go.textContent = n > 1 ? t('obs.go.n', { n }) : t('obs.go'); go.disabled = !n; }
     async function add() {
       go.disabled = true;
-      const r = await post('obs', { do:'add', scene:scene.value, items:wanted().map(k => ({ key:k, name:'Kosmik · ' + nameFor(k), size:size(k.split('?')[0]) })) });
+      const r = await put(scene.value, wanted());
       if (r.error) { fail(r); go.disabled = false; return; }
       dialog.close();
       // Most overlays are empty until something happens. Examples make them visible while they are moved.
@@ -85,5 +88,5 @@ export function mountObs({ groups, size, nameOf }) {
     draw();
     dialog.showModal();
   }
-  return { open };
+  return { open, put };
 }

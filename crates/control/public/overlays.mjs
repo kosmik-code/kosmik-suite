@@ -790,6 +790,7 @@ export function mountOverlays(state) {
   // What the page is made of. Anything else only changes values in it.
   const shape = () => JSON.stringify([Object.entries(all().copies).map(([k, c]) => [k, c.name]), Object.entries(all().themes)]);
   return {
+    obs,
     words:() => build(),
     change(what) {
       if (['hello', 'settings'].includes(what)) {

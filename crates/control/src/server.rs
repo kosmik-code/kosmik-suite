@@ -185,6 +185,7 @@ pub fn router(app: App) -> Router {
                 "add" => crate::obs::add(&a.obs, a.port, &b).await,
                 "resize" => crate::obs::resize(&a.obs, a.port, &b).await,
                 "source" => crate::obs::source(&a.obs, a.port, &b).await,
+                "seen" => crate::obs::seen(&a.obs, a.port, &b).await,
                 "samples" if b["on"] == false => { a.hub.samples(false); Ok(json!({ "ok": true })) }
                 "samples" => crate::obs::samples(&a.hub, &a.obs).await,
                 _ => Err((400, "invalid")),
@@ -192,6 +193,7 @@ pub fn router(app: App) -> Router {
         }))
         .route("/api/hide-chat", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.hide_chat(b["hidden"] == true)) }))
         .route("/api/handled", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.handled(&b["profile"])) }))
+        .route("/api/output", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.output(&b)) }))
         .route("/api/moment", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.moment(text(&b, "note")).await) }))
         .route("/api/twitch", post(|State(a): S, Json(b): Json<Value>| async move { answer(a.hub.twitch(&b).await) }))
         .fallback(get(page))

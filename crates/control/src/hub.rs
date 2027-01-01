@@ -7,9 +7,10 @@ use crate::media::{self, Art};
 use crate::now;
 use crate::store::{PLATFORMS, SCREENS, Store};
 use axum::extract::ws::Utf8Bytes;
+use kosmik_core::link::ObsLink;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -21,6 +22,11 @@ const SAMPLES: i64 = 5 * 60_000;
 /// Air between two alerts, and how many wait at most.
 const ALERT_GAP: i64 = 700;
 const ALERTS: usize = 40;
+/// An extra output that streamed this long is expected in the next streams too.
+const KNOWN_AFTER: i64 = 60_000;
+/// It is missed when it is off this long, but never in the first minutes: some are started by hand.
+const MISSED_AFTER: i64 = 30_000;
+const SETTLED_AFTER: i64 = 120_000;
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -30,6 +36,14 @@ pub struct Hub {
     pub credential: String,
     /// Fixed address for this run (development and tests).
     fixed_bot: Option<String>,
+    /// The suite's connection to OBS. Without one (tests) a moment has no replay.
+    pub obs: OnceLock<Arc<ObsLink>>,
+}
+
+/// What OBS says about its stream: for how long it runs (None: it doesn't) and the extra outputs with whether each is on.
+pub struct Seen {
+    pub streaming: Option<i64>,
+    pub extras: Vec<(String, bool)>,
 }
 
 struct Inner {
@@ -55,6 +69,12 @@ struct Inner {
     /// Alerts waiting for their turn, and when the next one may start.
     alerts: VecDeque<Value>,
     alert_at: i64,
+    /// OBS itself said it is streaming, and whether the start time comes from there.
+    on_air: bool,
+    from_obs: bool,
+    /// Since when each extra output is on, and since when each expected one is off.
+    on_since: HashMap<String, i64>,
+    off_since: HashMap<String, i64>,
 }
 
 fn blank_live() -> Value {
@@ -63,7 +83,8 @@ fn blank_live() -> Value {
     json!({
         "platforms": platforms, "info": {}, "broadcast": "", "featured": null, "timers": {}, "poll": null,
         "chatHidden": false, "chatSince": null, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
-        "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0
+        "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0,
+        "missing": [], "quiet": []
     })
 }
 
@@ -74,11 +95,12 @@ impl Hub {
         let (bot, rx) = mpsc::unbounded_channel();
         let inner = Inner {
             store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0, gift: (String::new(), 0), alerts: VecDeque::new(), alert_at: 0,
+            on_air: false, from_obs: false, on_since: HashMap::new(), off_since: HashMap::new(),
             bot: json!({ "state": "connecting", "version": null, "action": "unknown", "actionVersion": 0, "latest": bot::ACTION_VERSION }),
             layouts: json!({ "online": false, "profiles": [], "active": null, "wanted": null, "locked": false, "since": 0 }),
         };
         let (tx, _) = broadcast::channel(512);
-        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot }), rx)
+        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot, obs: OnceLock::new() }), rx)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -195,7 +217,8 @@ impl Hub {
     }
     pub fn action_ready(self: &Arc<Self>, version: i64, streaming: Option<bool>) {
         let mut s = self.lock();
-        if streaming == Some(false) && !s.live["startedAt"].is_null() {
+        // OBS itself knows better: Streamer.bot says "no" too when it isn't connected to OBS.
+        if streaming == Some(false) && !s.on_air && !s.live["startedAt"].is_null() {
             s.live["startedAt"] = Value::Null;
             self.emit_live(&s);
         }
@@ -363,10 +386,8 @@ impl Hub {
                         self.keep(&mut s, &json!({ "overlays": { "goal": { "follow": { "value": 0 }, "sub": { "value": 0 }, "custom": { "value": 0 } } } }));
                     }
                 }
-                if !on {
-                    s.stopped = now();
-                }
-                s.live["startedAt"] = if on { json!(now()) } else { Value::Null };
+                s.from_obs = false;
+                if on { s.live["startedAt"] = json!(now()) } else { ended(&mut s, now()) }
                 s.live["samples"] = Value::Null;
                 self.emit_live(&s);
             }
@@ -705,6 +726,87 @@ impl Hub {
         true
     }
 
+    // ---------- what OBS sends ----------
+
+    /// Every few seconds. None: OBS can't be asked, so nothing is known and nothing is missed.
+    pub fn outputs(&self, seen: Option<Seen>, t: i64) {
+        let mut s = self.lock();
+        let before = s.live.clone();
+        match seen {
+            Some(Seen { streaming: Some(age), extras }) => {
+                s.on_air = true;
+                // The program was started in the middle of the stream, or Streamer.bot wasn't there when it began.
+                // Only the time: credits and goals stay as they are.
+                if age >= 20_000 && s.live["startedAt"].is_null() {
+                    s.live["startedAt"] = json!(t - age);
+                    s.from_obs = true;
+                    crate::log::line(format!("OBS has been streaming for {} s: start time recovered", age / 1000));
+                }
+                let known = |s: &Inner| s.store.data["outputs"].as_array().into_iter().flatten().filter_map(|o| o.as_str().map(String::from)).collect::<Vec<_>>();
+                let mut expected = known(&s);
+                s.on_since.retain(|name, _| extras.iter().any(|(n, on)| n == name && *on));
+                for (name, _) in extras.iter().filter(|(_, on)| *on) {
+                    let since = *s.on_since.entry(name.clone()).or_insert(t);
+                    if t - since >= KNOWN_AFTER && !expected.contains(name) && expected.len() < 12 {
+                        expected.push(name.clone());
+                        crate::log::line(format!("output \"{name}\" will be expected from now on"));
+                        self.keep(&mut s, &json!({ "outputs": expected }));
+                    }
+                }
+                let off: Vec<String> = expected.into_iter().filter(|n| !extras.iter().any(|(e, on)| e == n && *on)).collect();
+                s.off_since.retain(|name, _| off.contains(name));
+                for name in &off {
+                    s.off_since.entry(name.clone()).or_insert(t);
+                }
+                let quiet = s.live["quiet"].as_array().cloned().unwrap_or_default();
+                let missing: Vec<&String> = off.iter().filter(|n| age >= SETTLED_AFTER && t - s.off_since[*n] >= MISSED_AFTER && !quiet.contains(&json!(n))).collect();
+                if s.live["missing"] != json!(missing) {
+                    if !missing.is_empty() { crate::log::line(format!("expected outputs that aren't streaming: {missing:?}")) }
+                    s.live["missing"] = json!(missing);
+                }
+            }
+            other => {
+                s.on_air = false;
+                s.on_since.clear();
+                s.off_since.clear();
+                s.live["missing"] = json!([]);
+                if other.is_some() {
+                    s.live["quiet"] = json!([]);
+                    if s.from_obs {
+                        ended(&mut s, t);
+                        s.from_obs = false;
+                    }
+                }
+            }
+        }
+        if s.live != before {
+            self.emit_live(&s);
+        }
+    }
+
+    /// "Not today" lasts until the stream ends. "Forget it" until that output is used again.
+    pub fn output(&self, body: &Value) -> Reply {
+        let mut s = self.lock();
+        let name = body["name"].as_str().filter(|n| !n.is_empty()).ok_or((400, "invalid"))?;
+        let without = |list: &Value| json!(list.as_array().into_iter().flatten().filter(|n| *n != name).collect::<Vec<_>>());
+        match body["do"].as_str() {
+            Some("quiet") => {
+                let mut quiet = without(&s.live["quiet"]);
+                if let Some(l) = quiet.as_array_mut() { l.push(json!(name)) }
+                s.live["quiet"] = quiet;
+            }
+            Some("forget") => {
+                let outputs = without(&s.store.data["outputs"]);
+                s.store.patch(&json!({ "outputs": outputs })).map_err(|_| (500, "not_saved"))?;
+                self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
+            }
+            _ => return Err((400, "invalid")),
+        }
+        s.live["missing"] = without(&s.live["missing"]);
+        self.emit_live(&s);
+        Ok(json!({ "ok": true }))
+    }
+
     // ---------- on stream ----------
 
     pub fn feature(&self, body: &Value) -> Reply {
@@ -902,23 +1004,52 @@ impl Hub {
     // ---------- Twitch tools ----------
 
     pub async fn moment(&self, note: &str) -> Reply {
-        let (at, offset, game, clip) = {
+        let (at, offset, game, clip, replay) = {
             let s = self.lock();
             let at = now();
             let game = PLATFORMS.iter().find_map(|p| s.live["info"][p]["category"].as_str().filter(|c| !c.is_empty())).unwrap_or("").to_string();
-            (at, s.live["startedAt"].as_i64().map(|t| (at - t) / 1000), game, s.store.data["clip"] == true)
+            (at, s.live["startedAt"].as_i64().map(|t| (at - t) / 1000), game, s.store.data["clip"] == true, s.store.data["replay"] == true)
         };
-        // Saved locally first: the note survives even if Twitch refuses the marker.
-        let save = |marker: bool, url: &str| {
-            let mut list = self.lock().store.data["moments"].as_array().cloned().unwrap_or_default();
-            list.retain(|m| m["at"] != at);
-            list.push(json!({ "at": at, "offset": offset, "note": note, "game": game, "marker": marker, "clip": url }));
-            self.patch(&json!({ "moments": list }))
+        // Saved here first: the moment survives whatever Twitch and OBS answer.
+        {
+            let mut s = self.lock();
+            let mut list = s.store.data["moments"].as_array().cloned().unwrap_or_default();
+            list.push(json!({ "at": at, "offset": offset, "note": note, "game": game }));
+            s.store.patch(&json!({ "moments": list })).map_err(|e| {
+                crate::log::line(format!("couldn't save control.json: {e}"));
+                (500, "not_saved")
+            })?;
+            self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
+        }
+        let twitch = async {
+            let r = self.action(json!({ "operation": "moment", "platform": "Twitch", "text": note, "clip": clip })).await;
+            self.complete(at, json!({ "marker": r["marker"] == true, "clip": r["clip"].as_str().unwrap_or("") }));
+            r
         };
-        save(false, "")?;
-        let result = self.action(json!({ "operation": "moment", "platform": "Twitch", "text": note, "clip": clip })).await;
-        save(result["marker"] == true, result["clip"].as_str().unwrap_or(""))?;
+        let replay = async {
+            let obs = self.obs.get().filter(|_| replay)?;
+            let (state, path) = crate::obs::replay(obs).await;
+            if !path.is_empty() {
+                self.complete(at, json!({ "replay": path }));
+            }
+            Some(state)
+        };
+        let (mut result, replay) = tokio::join!(twitch, replay);
+        if result.is_object() {
+            result["replay"] = json!(replay);
+        }
         Ok(result)
+    }
+
+    /// Adds what came later to a moment. Its note may have changed meanwhile, and a deleted one stays deleted.
+    fn complete(&self, at: i64, found: Value) {
+        let mut s = self.lock();
+        let mut list = s.store.data["moments"].clone();
+        let Some(m) = list.as_array_mut().into_iter().flatten().find(|m| m["at"] == at) else { return };
+        for (k, v) in found.as_object().into_iter().flatten() {
+            m[k] = v.clone();
+        }
+        self.keep(&mut s, &json!({ "moments": list }));
     }
 
     pub async fn twitch(&self, body: &Value) -> Reply {
@@ -944,6 +1075,13 @@ impl Hub {
             self.emit(&s, json!({ "t": "layouts", "layouts": s.layouts }));
         }
     }
+}
+
+fn ended(s: &mut Inner, t: i64) {
+    s.stopped = t;
+    s.live["startedAt"] = Value::Null;
+    // "Not now" was about this stream.
+    s.live["handled"] = Value::Null;
 }
 
 fn vote(s: &mut Inner, item: &Value) -> bool {
@@ -1032,6 +1170,110 @@ mod tests {
         assert!(hub.lock().thanks.is_empty());
         let c = hub.lock().live["credits"].clone();
         assert_eq!((c["support"].as_array().unwrap().len(), c["raid"][0]["author"].as_str(), c["follow"].as_array().unwrap().len()), (1, Some("Beto"), 0));
+    }
+
+    #[test]
+    fn a_suite_restarted_mid_stream_gets_the_start_time_back_and_keeps_the_rest() {
+        let (hub, _rx, _) = hub();
+        let on = |age: i64| Some(Seen { streaming: Some(age), extras: vec![] });
+        let off = || Some(Seen { streaming: None, extras: vec![] });
+        hub.patch(&json!({ "overlays": { "goal": { "fresh": true, "follow": { "value": 7 } } } })).unwrap();
+        hub.lock().thanks.push(json!({}));
+        let started = || hub.lock().live["startedAt"].clone();
+        hub.outputs(on(5_000), 1_000_000);
+        assert!(started().is_null(), "the real start is about to say it");
+        hub.outputs(on(600_000), 1_010_000);
+        assert_eq!(started(), 410_000);
+        assert_eq!(hub.lock().thanks.len(), 1);
+        assert_eq!(hub.lock().store.data["overlays"]["goal"]["follow"]["value"], 7);
+        // Streamer.bot isn't connected to OBS: that says nothing.
+        hub.lock().bot["action"] = json!("ready");
+        hub.lock().bot["actionVersion"] = json!(3);
+        let _on_a_runtime = tokio::runtime::Runtime::new().unwrap();
+        let _enter = _on_a_runtime.enter();
+        hub.action_ready(3, Some(false));
+        assert_eq!(started(), 410_000);
+        hub.outputs(None, 1_020_000);
+        assert_eq!(started(), 410_000, "OBS not answering isn't the end");
+        hub.handled(&json!("game")).unwrap();
+        hub.outputs(off(), 1_030_000);
+        assert!(started().is_null() && hub.lock().live["handled"].is_null());
+        // A start time that Streamer.bot gave is Streamer.bot's to end.
+        hub.signal(Signal::Streaming(true));
+        hub.handled(&json!("game")).unwrap();
+        hub.outputs(off(), now());
+        assert!(!started().is_null());
+        hub.signal(Signal::Streaming(false));
+        assert!(started().is_null() && hub.lock().live["handled"].is_null());
+    }
+
+    #[test]
+    fn an_output_that_usually_streams_is_missed() {
+        let (hub, _rx, _) = hub();
+        let missing = || hub.lock().live["missing"].clone();
+        let known = || hub.lock().store.data["outputs"].clone();
+        // A stream of `to` seconds that looks every ten, with the vertical output as `on` says at each moment.
+        let stream = |from: i64, to: i64, on: &dyn Fn(i64) -> Option<bool>| {
+            for age in (from..=to).step_by(10) {
+                let extras = on(age).map(|on| ("Vertical".to_string(), on)).into_iter().collect();
+                hub.outputs(Some(Seen { streaming: Some(age * 1000), extras }), age * 1000);
+            }
+        };
+        let end = || hub.outputs(Some(Seen { streaming: None, extras: vec![("Vertical".into(), false)] }), 0);
+        stream(0, 300, &|age| Some(age < 50));
+        assert_eq!(known(), json!([]), "a short try isn't a habit");
+        end();
+        stream(0, 300, &|age| Some(age >= 90));
+        assert_eq!((known(), missing()), (json!(["Vertical"]), json!([])));
+        end();
+        assert_eq!(missing(), json!([]), "stopped with the rest");
+        for absent in [None, Some(false)] {
+            stream(0, 110, &|_| absent);
+            assert_eq!(missing(), json!([]), "still time to start it");
+            stream(120, 120, &|_| absent);
+            assert_eq!(missing(), json!(["Vertical"]));
+            stream(130, 130, &|_| Some(true));
+            assert_eq!(missing(), json!([]), "there it is");
+            stream(140, 160, &|_| absent);
+            assert_eq!(missing(), json!([]), "a short cut");
+            stream(170, 170, &|_| absent);
+            assert_eq!(missing(), json!(["Vertical"]));
+            hub.outputs(None, 175_000);
+            assert_eq!(missing(), json!([]), "OBS is gone");
+            end();
+        }
+        stream(0, 150, &|_| None);
+        hub.output(&json!({ "do": "quiet", "name": "Vertical" })).unwrap();
+        stream(160, 300, &|_| None);
+        assert_eq!(missing(), json!([]));
+        end();
+        stream(0, 150, &|_| None);
+        assert_eq!(missing(), json!(["Vertical"]), "another day");
+        hub.output(&json!({ "do": "forget", "name": "Vertical" })).unwrap();
+        stream(160, 300, &|_| None);
+        assert_eq!((missing(), known()), (json!([]), json!([])));
+    }
+
+    #[tokio::test]
+    async fn a_moment_keeps_its_note_and_stays_deleted_while_twitch_answers() {
+        let (hub, mut rx, _) = hub();
+        let moments = || hub.lock().store.data["moments"].as_array().unwrap().clone();
+        for delete in [false, true] {
+            let (saving, h) = (hub.clone(), hub.clone());
+            let going = tokio::spawn(async move { saving.moment("").await });
+            let Some(Cmd::Action { reply, .. }) = rx.recv().await else { panic!("no action") };
+            let mut list = h.lock().store.data["moments"].clone();
+            if delete { list = json!([]) } else { list[0]["note"] = json!("jump") }
+            h.patch(&json!({ "moments": list })).unwrap();
+            let _ = reply.send(json!({ "marker": true, "clip": "https://clips.twitch.tv/x" }));
+            let r = going.await.unwrap().unwrap();
+            assert!(r["replay"].is_null(), "no OBS here");
+            if delete {
+                assert!(moments().is_empty());
+            } else {
+                assert_eq!((moments()[0]["note"].as_str(), moments()[0]["marker"].as_bool()), (Some("jump"), Some(true)));
+            }
+        }
     }
 
     fn happen(hub: &Hub, source: &str, kind: &str, id: &str, name: &str, extra: Value) {

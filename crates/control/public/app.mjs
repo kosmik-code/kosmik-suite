@@ -80,7 +80,8 @@ function importDrafts(s) {
 }
 
 const panes = mountPanes(() => all('arranged'));
-pages = [mountLive(state, go, panes), mountInfo(state), mountOverlays(state), mountSetup(state)];
+const overlays = mountOverlays(state);
+pages = [mountLive(state, go, panes, overlays.obs), mountInfo(state), overlays, mountSetup(state)];
 words();
 addEventListener('hashchange', navigate);
 wide.onchange = navigate;

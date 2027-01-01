@@ -153,6 +153,11 @@ body { font-variant-numeric:lining-nums; color:var(--text); text-shadow:var(--ha
 /* 1.22 is the name's size seen from the icon. */
 .chat .who > .mark { font-size:.82em; margin-right:.38em; translate:0 calc(.5em - var(--cap-l) * .61em); }
 .chat .chat-badge { height:.85em; margin-right:.25em; translate:0 calc(.425em - var(--cap-l) * .5em); }
+/* First of all, whatever comes before it in the line: the ticket keeps its icon in the stub. */
+.photo { --s:1.4em; order:-1; flex:none; align-self:center; display:inline-grid; place-items:center; width:var(--s); height:var(--s); margin-block:calc((1em - var(--s)) / 2); margin-right:.4em; overflow:hidden; border-radius:50%; background:color-mix(in srgb, var(--user, var(--accent)) 45%, var(--panel)); color:var(--text); font:600 .95em/1 var(--label); text-shadow:none; }
+.photo img { width:100%; height:100%; object-fit:cover; }
+[data-photos=soft] .photo { border-radius:24%; }
+[data-photos=square] .photo { border-radius:0; }
 .chat .body { display:inline; }
 .chat .only-emotes .emote img { height:2em; }
 .chat .event .what { color:var(--accent); font-weight:600; }

@@ -2,7 +2,7 @@ using System;
 using System.Text;
 using Newtonsoft.Json;
 
-// Kosmik Control action, version 2. Streamer.bot > Execute C# Code. No triggers.
+// Kosmik Control action, version 3. Streamer.bot > Execute C# Code. No triggers.
 // Never bind this action to chat: it can change titles, send messages, moderate and start raids.
 public class CPHInline
 {
@@ -17,7 +17,8 @@ public class CPHInline
 
     public class Response
     {
-        public string account, name, title, category, error, clip;
+        public string account, name, title, category, error, clip, picture, art;
+        public System.Collections.Generic.Dictionary<string, string> pictures;
         public bool? titleAccepted, categoryAccepted, accepted, marker, streaming;
         public int version;
     }
@@ -44,6 +45,8 @@ public class CPHInline
             result.name = account.UserName;
             result.title = channel.ChannelTitle;
             result.category = channel.Game;
+            result.picture = channel.ProfileImageUrl;
+            result.art = channel.GameId;
         }
         else if (r.platform == "Kick")
         {
@@ -176,6 +179,21 @@ public class CPHInline
                 return result;
             case "read":
                 return Inspect(r);
+            case "people":
+                // Twitch chat comes without profile pictures. An empty one means there is nothing to ask again.
+                result.pictures = new System.Collections.Generic.Dictionary<string, string>();
+                foreach (var one in (r.user ?? "").Split(','))
+                {
+                    string picture = null;
+                    try
+                    {
+                        var person = CPH.TwitchGetExtendedUserInfoById(one);
+                        if (person != null) picture = person.ProfileImageUrl;
+                    }
+                    catch { }
+                    result.pictures[one] = picture ?? "";
+                }
+                return result;
         }
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (r.expires < now || r.expires > now + 60000)
@@ -250,7 +268,7 @@ public class CPHInline
         Response result;
         try { result = Run(r); }
         catch { result = new Response { error = "failed" }; }
-        result.version = 2;
+        result.version = 3;
         CPH.WebsocketBroadcastJson(JsonConvert.SerializeObject(new { kosmikControlV1 = r.id, result }));
         return true;
     }

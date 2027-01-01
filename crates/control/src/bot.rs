@@ -16,9 +16,13 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Any enabled action whose name starts like this is ours ("Kosmik Control v1" from the first setup too).
 const ACTION: &str = "Kosmik Control";
-pub const ACTION_VERSION: i64 = 2;
-/// What the first version of the action already understood.
-const FIRST_OPERATIONS: [&str; 3] = ["read", "apply", "hello"];
+pub const ACTION_VERSION: i64 = 3;
+/// From this one on only extras are missing (the pictures of people on Twitch): nothing to insist on.
+const GOOD_ENOUGH: i64 = 2;
+/// The version of the action that learned an operation. "hello" is how its version is found out.
+fn since(operation: &str) -> i64 {
+    match operation { "hello" => 0, "read" | "apply" => 1, "people" => 3, _ => 2 }
+}
 
 pub enum Cmd {
     Action { payload: Value, reply: oneshot::Sender<Value> },
@@ -86,6 +90,8 @@ struct Session {
     out: Vec<Value>,
     action: Option<String>,
     version: i64,
+    /// Somebody asked to look again: the version too.
+    again: bool,
     queue: VecDeque<Job>,
     running: Option<(String, Instant, Job)>,
 }
@@ -112,7 +118,7 @@ impl Session {
                 Some("no_action")
             } else if self.version == 0 && job.reply.is_some() {
                 Some("silent_action")
-            } else if self.version < ACTION_VERSION && !FIRST_OPERATIONS.contains(&op) {
+            } else if self.version < since(op) {
                 Some("old_action")
             } else {
                 None
@@ -168,7 +174,7 @@ async fn session(hub: &Arc<Hub>, rx: &mut mpsc::UnboundedReceiver<Cmd>) -> End {
         return End::Lost;
     };
     let (mut write, mut read) = ws.split();
-    let mut s = Session { out: vec![], action: None, version: 0, queue: VecDeque::new(), running: None };
+    let mut s = Session { out: vec![], action: None, version: 0, again: false, queue: VecDeque::new(), running: None };
     let mut challenged = false;
     let mut online = false;
     let mut subscribed = Map::new();
@@ -204,7 +210,7 @@ async fn session(hub: &Arc<Hub>, rx: &mut mpsc::UnboundedReceiver<Cmd>) -> End {
                 match cmd {
                     Some(Cmd::Action { reply, .. }) if !online => { let _ = reply.send(error("disconnected")); }
                     Some(Cmd::Action { payload, reply }) => s.queue.push_back(Job { payload, reply: Some(reply) }),
-                    Some(Cmd::Refresh) if online => { inventory(&mut s, &subscribed); emotes(&mut s, &subscribed); }
+                    Some(Cmd::Refresh) if online => { s.again = true; inventory(&mut s, &subscribed); emotes(&mut s, &subscribed); }
                     Some(Cmd::Refresh) => {}
                     Some(Cmd::Reconnect) | None => return End::Reconnect,
                 }
@@ -285,7 +291,8 @@ async fn session(hub: &Arc<Hub>, rx: &mut mpsc::UnboundedReceiver<Cmd>) -> End {
                 } else {
                     // An outdated action is asked again on every refresh, so pasting new code is noticed by itself.
                     // A current one is left alone: every request shows up in Streamer.bot's action history.
-                    if s.action == next && s.version >= ACTION_VERSION {
+                    let again = std::mem::take(&mut s.again);
+                    if s.action == next && (s.version >= ACTION_VERSION || s.version >= GOOD_ENOUGH && !again) {
                         continue;
                     }
                     s.action = next;
@@ -329,7 +336,7 @@ mod tests {
 
     #[test]
     fn requests_run_one_at_a_time_and_abandoned_ones_never_run() {
-        let mut s = Session { out: vec![], action: Some("a".into()), version: 2, queue: VecDeque::new(), running: None };
+        let mut s = Session { out: vec![], action: Some("a".into()), version: 2, again: false, queue: VecDeque::new(), running: None };
         let mut waiting = vec![];
         for op in ["send", "ban", "raid"] {
             let (tx, rx) = oneshot::channel();
@@ -351,6 +358,19 @@ mod tests {
         s.queue.push_back(Job { payload: json!({ "operation": "send" }), reply: Some(tx) });
         s.advance();
         assert_eq!(rx.try_recv().unwrap()["error"], "old_action");
+        // Nothing is known of the action yet: it is asked who it is.
+        s.version = 0;
+        s.queue.push_back(hello());
+        s.advance();
+        assert_eq!(s.running.take().map(|r| r.2.payload["operation"].clone()), Some(json!("hello")));
+        // An action that only lacks the pictures does the rest.
+        s.version = 2;
+        for (op, refused) in [("people", true), ("send", false)] {
+            let (tx, mut rx) = oneshot::channel();
+            s.queue.push_back(Job { payload: json!({ "operation": op }), reply: Some(tx) });
+            s.advance();
+            assert_eq!(rx.try_recv().is_ok(), refused, "{op}");
+        }
     }
 
     #[test]

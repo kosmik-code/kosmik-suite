@@ -13,7 +13,7 @@ public class FakeHost
         return name == "kosmikControlV1";
     }
     public static void WebsocketBroadcastJson(string json) { Reply = json; }
-    public string UserId = "owner", UserName = "Channel", ChannelTitle = "Old", Game = "Game";
+    public string ProfileImageUrl = "https://p.example/a.png", GameId = "77", UserId = "owner", UserName = "Channel", ChannelTitle = "Old", Game = "Game";
     public string Id, ChannelId = "owner", Status = "ready", Title = "Old", CategoryName = "Game", Name;
     public static FakeHost TwitchGetBroadcaster() { return new FakeHost(); }
     public static FakeHost TwitchGetExtendedUserInfoById(string id) { return new FakeHost(); }
@@ -96,8 +96,10 @@ public class FakeHost
 
         var o = new CPHInline.Request {id=Guid.NewGuid().ToString(), operation="hello"};
         Check(o,"");
-        Reports("\"version\":2");
+        Reports("\"version\":3");
         Reports("\"streaming\":true");
+        o.operation="people"; o.user="5,6"; Check(o,""); Reports("\"pictures\":{\"5\":\"https://p.example/a.png\",\"6\"");
+        o.operation="read"; o.platform="Twitch"; Check(o,""); Reports("\"art\":\"77\"");
         o.text="hola"; o.login="troll"; o.user="u1"; o.seconds=600;
         o.operation="send"; o.platform="Twitch";
         Check(o,"");

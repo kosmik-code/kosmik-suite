@@ -65,6 +65,8 @@ pub struct Setup {
     pub pipe_paths: Vec<String>,
     /// Streamer.bot, when it isn't the one in the settings.
     pub bot_url: Option<String>,
+    /// Discord, when it isn't the real one.
+    pub discord_url: Option<String>,
     /// Called when OBS closed and Programs asks whether to close the rest.
     pub on_ask: Arc<OnceLock<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -382,7 +384,7 @@ async fn launch(part: &str, port: u16, s: &Setup) -> Result<On, (&'static str, S
             let layouts_url = format!("http://127.0.0.1:{}", s.ports.layouts);
             let programs = s.dir.join("stagehand").join("config.json");
             let speakerbot = Arc::new(move || speakerbot(&programs));
-            let opts = kosmik_control::Options { port, data_dir, public_dir: None, bot_url: s.bot_url.clone(), layouts_url, obs, credential: s.credential.clone(), speakerbot };
+            let opts = kosmik_control::Options { port, data_dir, public_dir: None, bot_url: s.bot_url.clone(), layouts_url, obs, credential: s.credential.clone(), discord_url: s.discord_url.clone(), speakerbot };
             let app = kosmik_control::start(opts).await.map_err(|e| match e {
                 kosmik_control::StartError::PortBusy(p) => busy(p),
                 kosmik_control::StartError::Other(m) => ("failed", m),

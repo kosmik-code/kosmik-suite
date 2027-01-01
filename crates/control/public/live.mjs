@@ -499,7 +499,7 @@ export function mountLive(state, go, panes, obs) {
     const bot = state.bot;
     if (['offline', 'auth', 'denied'].includes(bot.state)) add('bot', t('ban.' + bot.state), 'warn', [[t('ban.open'), () => go('setup')]]);
     else if (bot.state === 'online' && ['missing', 'multiple', 'denied', 'silent'].includes(bot.action)) add('action', t('ban.action'), 'warn', [[t('ban.open'), () => go('setup')]]);
-    else if (bot.action === 'ready' && bot.actionVersion < bot.latest) add('old', t('ban.old'), 'warn', [[t('ban.open'), () => go('setup')]]);
+    else if (bot.action === 'ready' && bot.actionVersion < 2) add('old', t('ban.old'), 'warn', [[t('ban.open'), () => go('setup')]]);
     if (state.live.chatHidden) add('chat', t('ban.chat'), 'bad', [[t('tool.show'), () => hideChat(false)]]);
     for (const p of dropped) add('drop' + p, t('ban.dropped', { platform:p }), 'bad');
     for (const name of state.live.missing) add('output' + name, t('ban.output', { name:name.replace(/^Aitum .*?Output /i, '') }), 'bad', [
@@ -528,6 +528,9 @@ export function mountLive(state, go, panes, obs) {
     const { speech } = state.live;
     if (speech.paused) add('speech', t('sp.st.paused') + (speech.waiting ? ' · ' + t('ban.alerts.more', { n:speech.waiting }) : ''), 'warn', [[t('ban.resume'), () => tried(post('speech', { do:'pause', on:false })), true]]);
     else if (speech.error && state.settings.speech.on) add('speech' + speech.error, t('sp.trouble', { why:speech.error }), 'warn', [[t('tab.speech'), () => go('speech')]]);
+    const { announce } = state.live;
+    if (announce.due && announce.due > Date.now()) add('discord' + announce.due, t('ban.discord'), 'ok', [[t('ban.discord.now'), () => tried(post('announce', { do:'now' }))], [t('ban.discord.skip'), () => tried(post('announce', { do:'skip' }))]], announce.due);
+    else if (announce.error && (announce.posted || announce.due || state.live.startedAt)) add('discord' + announce.error, t('dc.trouble', { why:why(announce.error) }), 'warn', [[t('tab.discord'), () => go('discord')]]);
     const poll = state.live.poll;
     if (poll?.options) {
       const tallies = poll.options.map((o, i) => (i + 1) + ' ' + o.text + ' (' + o.votes + ')').join(' · ');

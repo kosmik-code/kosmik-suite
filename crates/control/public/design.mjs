@@ -5,7 +5,7 @@ export const kindOf = id => id.split('-')[0];
 
 // The pieces of each overlay that can have their own letters and colour.
 export const parts = {
-  chat:{ name:'.who .name', body:'.body', event:'.what', icon:'.who > .mark', badge:'.chat-badge' },
+  chat:{ name:'.who .name', body:'.body', event:'.what', icon:'.who > .mark', photo:'.photo', badge:'.chat-badge' },
   featured:{ name:'header .name', body:'.body', event:'header .what', icon:'header .mark' },
   poll:{ title:'h1', body:'.option .text', label:'.option b', number:'.option .percent', second:'footer', bar:'.option i' },
   emotes:{},
@@ -26,11 +26,11 @@ export const parts = {
   camera:{ name:'.plate-name', second:'.plate-line' },
   speech:{ name:'.name', body:'.said', icon:'.mark' }
 };
-export const typeOf = part => ['icon', 'badge', 'art'].includes(part) ? 'picture' : part === 'bar' ? 'bar' : 'text';
+export const typeOf = part => ['icon', 'badge', 'art', 'photo'].includes(part) ? 'picture' : part === 'bar' ? 'bar' : 'text';
 
 // What a copy of an overlay has for itself. store.rs has the same list. The rest is one for all.
 export const keeps = {
-  chat:['platform', 'style', 'size', 'limit', 'fade', 'delay', 'commands', 'events', 'ignore'],
+  chat:['platform', 'style', 'size', 'limit', 'fade', 'delay', 'commands', 'events', 'ignore', 'pictures'],
   featured:['layout'], poll:['layout'], counter:['layout'], screen:['layout'], credits:['layout'],
   song:['layout', 'progress', 'tint', 'paused', 'seconds', 'scroll'], timer:['es', 'en'], title:['seconds'], uptime:['label'],
   clock:['layout', 'hours', 'seconds', 'date', 'label', 'every'], goal:['follow', 'sub', 'custom'],

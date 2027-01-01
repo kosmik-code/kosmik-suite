@@ -63,6 +63,7 @@ async fn bench(settings: Value, old: bool, obs: Option<(String, String)>, ports:
         // Nobody listens there: never this PC's own Discord or Streamer.bot.
         pipe_paths: vec![r"\\.\pipe\kosmik-suite-test-none".into()],
         bot_url: Some("ws://127.0.0.1:1".into()),
+        discord_url: Some("http://127.0.0.1:1".into()),
         obs_url: obs.is_none().then(|| "ws://127.0.0.1:1".into()),
         obs_password: None,
         read_obs: Arc::new(move || read.clone()),

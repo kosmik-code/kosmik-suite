@@ -21,7 +21,7 @@ export function mountSetup(state) {
     const old = bot.action === 'ready' && bot.actionVersion < bot.latest;
     checks.replaceChildren(
       line(t('setup.bot'), online ? 'ok' : bot.state === 'connecting' ? 'warn' : 'bad', t('setup.bot.' + bot.state, { version:bot.version || '?' })),
-      line(t('setup.action'), !online ? 'none' : old || bot.action === 'unknown' ? 'warn' : bot.action === 'ready' ? 'ok' : 'bad', online && bot.action === 'unknown' ? t('st.checking') : t('setup.action.' + (old ? 'old' : online ? bot.action : 'unknown'))),
+      line(t('setup.action'), !online ? 'none' : old || bot.action === 'unknown' ? 'warn' : bot.action === 'ready' ? 'ok' : 'bad', online && bot.action === 'unknown' ? t('st.checking') : t('setup.action.' + (old ? bot.actionVersion < 2 ? 'old' : 'extra' : online ? bot.action : 'unknown'))),
       ...platforms.map(p => {
         const c = state.live.platforms[p].connected;
         return line(p, c ? 'ok' : c === false ? 'bad' : 'none', t(c ? 'setup.connected' : c === false ? 'setup.disconnected' : 'chip.unknown'));

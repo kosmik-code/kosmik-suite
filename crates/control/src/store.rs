@@ -12,7 +12,7 @@ pub const OVERLAYS: [&str; 20] = [
 ];
 /// What a copy of an overlay has for itself. The rest (your topic, counters, goal numbers) is one for all.
 const OWN: [(&str, &[&str]); 19] = [
-    ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events", "ignore"]),
+    ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events", "ignore", "pictures"]),
     ("featured", &["layout"]), ("poll", &["layout"]), ("counter", &["layout"]), ("screen", &["layout"]), ("credits", &["layout"]),
     ("song", &["layout", "progress", "tint", "paused", "seconds", "scroll"]), ("timer", &["es", "en"]), ("title", &["seconds"]), ("uptime", &["label"]),
     ("clock", &["layout", "hours", "seconds", "date", "label", "every"]), ("goal", &["follow", "sub", "custom"]),
@@ -21,7 +21,7 @@ const OWN: [(&str, &[&str]); 19] = [
     ("links", &["layout", "seconds", "rest", "list"]), ("camera", &["shape", "name", "line"]), ("emotes", &["when", "size", "limit"]), ("speech", &["layout", "text"]),
 ];
 /// The pieces overlays are made of. Each one can have its own letters and colour.
-const PARTS: [&str; 11] = ["name", "body", "label", "title", "number", "second", "event", "icon", "badge", "art", "bar"];
+const PARTS: [&str; 12] = ["name", "body", "label", "title", "number", "second", "event", "icon", "badge", "art", "photo", "bar"];
 pub const GOALS: [&str; 3] = ["follow", "sub", "custom"];
 pub const LATEST: [&str; 4] = ["follow", "sub", "support", "raid"];
 const LINKS: [&str; 10] = ["Twitch", "Kick", "YouTube", "Discord", "Instagram", "TikTok", "X", "Bluesky", "Web", "Text"];
@@ -177,7 +177,7 @@ fn content(o: &Value) -> Value {
             "size": number(&o["chat"]["size"], 12, 64, 28), "limit": number(&o["chat"]["limit"], 1, 50, 8),
             "fade": number(&o["chat"]["fade"], 0, 300, 30), "delay": number(&o["chat"]["delay"], 0, 10, 0),
             "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false),
-            "ignore": people(&o["chat"]["ignore"])
+            "ignore": people(&o["chat"]["ignore"]), "pictures": choice(&o["chat"]["pictures"], &["", "round", "soft", "square"])
         }
     })
 }
@@ -237,6 +237,31 @@ fn speech(v: &Value) -> Value {
         "reroll": text(&v["reroll"], 80, ""), "viewers": pairs(&v["viewers"], "name", "voice", &voice), "rolls": rolls,
         "events": events, "aliases": pairs(&v["aliases"], "name", "voice", &voice),
         "compat": { "on": flag(&v["compat"]["on"], true), "port": number(&v["compat"]["port"], 1024, 65535, 7680) }
+    })
+}
+
+/// The Discord announcement. Its webhook isn't here: whoever has that address can write in the channel.
+fn announce(v: &Value) -> Value {
+    let each = |k: &str, f: &dyn Fn(&Value) -> Value| -> Value { PLATFORMS.iter().map(|p| (p.to_string(), f(&v[k][p]))).collect::<Map<_, _>>().into() };
+    json!({
+        "on": flag(&v["on"], false), "delay": number(&v["delay"], 0, 30, 1), "lang": choice(&v["lang"], &["", "es", "en"]),
+        "text": text(&v["text"], 300, ""), "line": text(&v["line"], 300, ""),
+        "mention": choice(&v["mention"], &["none", "here", "everyone", "role"]),
+        "role": v["role"].as_str().unwrap_or("").chars().filter(char::is_ascii_digit).take(25).collect::<String>(),
+        "every": number(&v["every"], 1, 60, 5), "picture": flag(&v["picture"], true), "viewers": flag(&v["viewers"], true),
+        "end": choice(&v["end"], &["edit", "delete"]), "color": color(&v["color"]),
+        "emoji": each("emoji", &|e| text(e, 80, "")), "platforms": each("platforms", &|p| flag(p, true))
+    })
+}
+/// The last announcement: what is needed to go on with it, or to close it, after the program was restarted.
+fn announced(v: &Value) -> Value {
+    let links: Vec<Value> = v["platforms"].as_array().into_iter().flatten().filter(|p| p["name"].as_str().is_some_and(|n| PLATFORMS.contains(&n))).take(3)
+        .map(|p| json!({ "name": p["name"], "url": text(&p["url"], 300, "") })).collect();
+    json!({
+        "id": v["id"].as_str().unwrap_or("").chars().filter(char::is_ascii_digit).take(25).collect::<String>(),
+        "start": number(&v["start"], 0, i64::MAX, 0), "seen": number(&v["seen"], 0, i64::MAX, 0), "peak": number(&v["peak"], 0, 99_999_999, 0), "over": flag(&v["over"], true),
+        "name": text(&v["name"], 80, ""), "title": text(&v["title"], 300, ""), "category": text(&v["category"], 140, ""),
+        "picture": text(&v["picture"], 500, ""), "art": text(&v["art"], 300, ""), "platforms": links
     })
 }
 
@@ -328,6 +353,8 @@ pub fn clean(v: &Value) -> Value {
         // Extra stream outputs seen in OBS (a vertical one, another platform): missed when they don't start.
         "outputs": v["outputs"].as_array().into_iter().flatten().filter(|o| o.as_str().is_some_and(|o| !o.is_empty())).take(12).map(|o| text(o, 120, "")).collect::<Vec<_>>(),
         "speech": speech(&v["speech"]),
+        "announce": announce(&v["announce"]),
+        "announced": announced(&v["announced"]),
         "latest": latest,
         "overlays": overlays,
         "moments": moments.into_iter().skip(skip).collect::<Vec<_>>()
@@ -432,7 +459,7 @@ mod tests {
             "themes":{"t1":{"name":"Mine","design":{"look":"ticket","align":"right","parts":{"name":{"hide":true}}}},"bad":4}}}));
         let o = v["overlays"].take();
         assert_eq!(o["copies"].as_object().unwrap().keys().collect::<Vec<_>>(), ["chat-k3x9", "goal-abc", "topic-abc"]);
-        assert_eq!(o["copies"]["chat-k3x9"], json!({ "name": "Vertical", "set": { "platform": "Kick", "style": "cards", "size": 64, "limit": 5, "fade": 30, "delay": 0, "commands": false, "events": false, "ignore": ["Nightbot", "ana"] } }));
+        assert_eq!(o["copies"]["chat-k3x9"], json!({ "name": "Vertical", "set": { "platform": "Kick", "style": "cards", "size": 64, "limit": 5, "fade": 30, "delay": 0, "commands": false, "events": false, "ignore": ["Nightbot", "ana"], "pictures": "" } }));
         assert_eq!(o["copies"]["goal-abc"]["set"], json!({ "follow": { "show": true }, "sub": { "show": true }, "custom": { "show": false } }));
         let mine = &o["own"]["chat-k3x9"];
         assert_eq!((&mine["look"], &mine["width"], &mine["css"], &o["own"]["chat"]["look"]), (&json!("pixel"), &json!(4096), &json!(".name{color:red}\n"), &json!("studio")));

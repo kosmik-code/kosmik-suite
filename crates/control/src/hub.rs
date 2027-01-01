@@ -28,6 +28,10 @@ const KNOWN_AFTER: i64 = 60_000;
 /// It is missed when it is off this long, but never in the first minutes: some are started by hand.
 const MISSED_AFTER: i64 = 30_000;
 const SETTLED_AFTER: i64 = 120_000;
+/// Profile pictures asked for at once, how many wait and how many are remembered.
+const FACES: usize = 4;
+const FACES_WAITING: usize = 100;
+const FACES_KNOWN: usize = 5000;
 
 pub struct Hub {
     inner: Mutex<Inner>,
@@ -42,6 +46,7 @@ pub struct Hub {
     /// Lines being made or heard. Locked only for a moment, and never while waiting for the rest.
     clips: Mutex<Vec<(Value, Arc<Clip>)>>,
     speech: Notify,
+    faces: Notify,
 }
 
 /// What OBS says about its stream: for how long it runs (None: it doesn't) and the extra outputs with whether each is on.
@@ -82,6 +87,17 @@ struct Inner {
     /// Lines waiting to be read aloud, and who wrote the last one.
     lines: VecDeque<Value>,
     spoke: String,
+    /// Profile pictures of people on Twitch by their id, and who is still to be looked up.
+    pictures: HashMap<String, String>,
+    faceless: VecDeque<String>,
+    /// The streamer's channel on each platform: id, login, name and picture.
+    channels: Map<String, Value>,
+}
+
+/// Does any chat on stream show profile pictures?
+fn shows_faces(settings: &Value) -> bool {
+    let o = &settings["overlays"];
+    o["chat"]["pictures"] != "" || o["copies"].as_object().into_iter().flatten().any(|(id, c)| id.starts_with("chat-") && c["set"]["pictures"] != "")
 }
 
 fn blank_live() -> Value {
@@ -92,7 +108,8 @@ fn blank_live() -> Value {
         "chatHidden": false, "chatSince": null, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
         "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0,
         "missing": [], "quiet": [],
-        "speech": { "muted": false, "paused": false, "waiting": 0, "making": null, "now": null, "error": null, "pages": 0, "compat": null }
+        "speech": { "muted": false, "paused": false, "waiting": 0, "making": null, "now": null, "error": null, "pages": 0, "compat": null },
+        "announce": { "hook": null, "due": null, "posted": false, "at": null, "error": null, "test": false, "busy": false }
     })
 }
 
@@ -103,12 +120,12 @@ impl Hub {
         let (bot, rx) = mpsc::unbounded_channel();
         let inner = Inner {
             store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0, gift: (String::new(), 0), alerts: VecDeque::new(), alert_at: 0,
-            on_air: false, from_obs: false, on_since: HashMap::new(), off_since: HashMap::new(), lines: VecDeque::new(), spoke: String::new(),
+            on_air: false, from_obs: false, on_since: HashMap::new(), off_since: HashMap::new(), lines: VecDeque::new(), spoke: String::new(), pictures: HashMap::new(), faceless: VecDeque::new(), channels: Map::new(),
             bot: json!({ "state": "connecting", "version": null, "action": "unknown", "actionVersion": 0, "latest": bot::ACTION_VERSION }),
             layouts: json!({ "online": false, "profiles": [], "active": null, "wanted": null, "locked": false, "since": 0 }),
         };
         let (tx, _) = broadcast::channel(512);
-        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot, obs: OnceLock::new(), clips: Mutex::new(vec![]), speech: Notify::new() }), rx)
+        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot, obs: OnceLock::new(), clips: Mutex::new(vec![]), speech: Notify::new(), faces: Notify::new() }), rx)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -148,7 +165,7 @@ impl Hub {
 
     pub fn patch(&self, patch: &Value) -> Reply {
         let mut s = self.lock();
-        let address = s.store.data["bot"].clone();
+        let (address, faces) = (s.store.data["bot"].clone(), shows_faces(&s.store.data));
         s.store.patch(patch).map_err(|e| {
             crate::log::line(format!("couldn't save control.json: {e}"));
             (500, "not_saved")
@@ -156,6 +173,13 @@ impl Hub {
         self.emit(&s, json!({ "t": "settings", "settings": s.store.data }));
         if s.store.data["bot"] != address {
             let _ = self.bot.send(Cmd::Reconnect);
+        }
+        if !faces && shows_faces(&s.store.data) {
+            // What is on screen now gets its pictures too.
+            let recent: Vec<String> = s.items.iter().rev().filter(|i| i["source"] == "Twitch" && i["picture"] == "").take(50).filter_map(|i| i["userId"].as_str().map(String::from)).collect();
+            for id in recent {
+                self.want_face(&mut s, &id);
+            }
         }
         Ok(json!({ "ok": true }))
     }
@@ -237,6 +261,7 @@ impl Hub {
         s.bot["actionVersion"] = json!(version);
         self.emit_bot(&s);
         drop(s);
+        self.faces.notify_one();
         // Fill "on the channels now" so the docks can compare without a click.
         for p in ["Twitch", "YouTube"] {
             let hub = self.clone();
@@ -249,6 +274,18 @@ impl Hub {
         s.own.clear();
         for p in PLATFORMS {
             let account = &packet["platforms"][p.to_lowercase()];
+            if account.is_object() {
+                let first = |keys: &[&str]| keys.iter().find_map(|k| account[*k].as_str().filter(|v| !v.is_empty())).unwrap_or("").to_string();
+                let (login, name) = (first(&["broadcastUser", "broadcastUserLogin", "broadcasterLogin", "broadcastLogin"]), first(&["broadcastUserName", "broadcasterUserName"]));
+                let c = s.channels.entry(p).or_insert_with(|| json!({ "picture": "" }));
+                c["id"] = json!(first(&["broadcastUserId", "broadcasterUserId"]));
+                c["login"] = json!(if login.is_empty() { name.to_lowercase() } else { login });
+                c["name"] = json!(name);
+                let picture = first(&["broadcastUserProfileImage", "broadcasterProfileUrl", "broadcastUserProfilePicture"]);
+                if !picture.is_empty() {
+                    c["picture"] = json!(picture);
+                }
+            }
             for (k, v) in account.as_object().into_iter().flatten() {
                 if k.starts_with("broadcast") && ["Id", "Login", "Name", "User"].iter().any(|end| k.ends_with(end)) {
                     let text = v.as_str().map(str::to_lowercase).unwrap_or_else(|| v.to_string());
@@ -323,7 +360,13 @@ impl Hub {
 
     fn info(&self, source: &str, found: &Value) {
         let mut s = self.lock();
-        let next = json!({ "title": found["title"], "category": found["category"] });
+        let mut next = json!({ "title": found["title"], "category": found["category"] });
+        if let Some(art) = found["art"].as_str() {
+            next["art"] = json!(art);
+        }
+        if let Some(picture) = found["picture"].as_str().filter(|p| p.starts_with("https://")) {
+            s.channels.entry(source).or_insert_with(|| json!({}))["picture"] = json!(picture);
+        }
         if s.live["info"][source] != next {
             s.live["info"][source] = next;
             self.emit_live(&s);
@@ -413,10 +456,21 @@ impl Hub {
             return;
         }
         let source = item["source"].as_str().unwrap_or("").to_string();
+        if source == "Twitch" && item["picture"] == "" && item["anonymous"] != true {
+            let id = item["userId"].as_str().unwrap_or("").to_string();
+            match s.pictures.get(&id) {
+                Some(known) => item["picture"] = json!(known),
+                None if shows_faces(&s.store.data) => self.want_face(s, &id),
+                None => {}
+            }
+        }
         if item["kind"] == "chat" {
             let named = |k: &str| s.own.contains(&format!("{source}/{}", item[k].as_str().unwrap_or("?").to_lowercase()));
             let own = item["owner"] == true || named("userId") || named("login");
             item["own"] = json!(own);
+            if own && item["picture"] != "" && !source.is_empty() {
+                s.channels.entry(source.clone()).or_insert_with(|| json!({}))["picture"] = item["picture"].clone();
+            }
             if own {
                 // The same words sent to three chats come back three times: show one row with three badges.
                 let since = now() - 15_000;
@@ -490,6 +544,112 @@ impl Hub {
         self.emit(s, json!({ "t": "item", "item": item }));
         if !part_of_gift {
             self.read_aloud(s, &item);
+        }
+    }
+
+    // ---------- profile pictures ----------
+
+    fn want_face(&self, s: &mut Inner, id: &str) {
+        if id.is_empty() || s.pictures.contains_key(id) || s.faceless.iter().any(|f| f == id) {
+            return;
+        }
+        s.faceless.push_back(id.into());
+        if s.faceless.len() > FACES_WAITING {
+            s.faceless.pop_front();
+        }
+        self.faces.notify_one();
+    }
+
+    /// Asks for the pictures Twitch chat comes without, a few people at a time so nothing else has to wait for it.
+    pub async fn faces(self: Arc<Self>) {
+        loop {
+            let next: Vec<String> = {
+                let mut s = self.lock();
+                let able = s.bot["action"] == "ready" && s.bot["actionVersion"].as_i64() >= Some(3);
+                // The newest first: they are the ones on screen.
+                if able { (0..FACES).filter_map(|_| s.faceless.pop_back()).collect() } else { vec![] }
+            };
+            if next.is_empty() {
+                self.faces.notified().await;
+                continue;
+            }
+            let found = self.action(json!({ "operation": "people", "platform": "Twitch", "user": next.join(",") })).await;
+            if found["pictures"].is_object() {
+                self.found_faces(&found["pictures"]);
+            }
+            // Whoever wasn't answered is asked again with their next message.
+            tokio::time::sleep(Duration::from_millis(if found["error"].is_null() { 200 } else { 5000 })).await;
+        }
+    }
+    fn found_faces(&self, found: &Value) {
+        let mut s = self.lock();
+        if s.pictures.len() > FACES_KNOWN {
+            s.pictures.clear();
+        }
+        let mut shown = Map::new();
+        for (id, url) in found.as_object().into_iter().flatten() {
+            let url = url.as_str().filter(|u| u.starts_with("https://") && u.len() < 500).unwrap_or("");
+            s.pictures.insert(id.clone(), url.into());
+            if url.is_empty() {
+                continue;
+            }
+            for i in s.items.iter_mut().filter(|i| i["source"] == "Twitch" && i["userId"] == id.as_str()) {
+                i["picture"] = json!(url);
+            }
+            shown.insert(format!("Twitch/{id}"), json!(url));
+        }
+        if !shown.is_empty() {
+            self.emit(&s, json!({ "t": "pictures", "pictures": shown }));
+        }
+    }
+
+    // ---------- the Discord announcement ----------
+
+    /// Settings of the announcement, the last one made, and what is on air: title, game, and each platform.
+    pub fn on_air(&self) -> (Value, Value, Value) {
+        let s = self.lock();
+        let (live, settings) = (&s.live, &s.store.data);
+        let word = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let info = |k: &str| PLATFORMS.iter().map(|p| word(&live["info"][p][k])).find(|t| !t.is_empty()).unwrap_or_default();
+        let channel = |k: &str| PLATFORMS.iter().map(|p| s.channels.get(*p).map_or(String::new(), |c| word(&c[k]))).find(|t| !t.is_empty()).unwrap_or_default();
+        let platforms: Vec<Value> = PLATFORMS.iter().filter(|p| settings["announce"]["platforms"][p] != false).filter_map(|p| {
+            let (c, l) = (s.channels.get(*p)?, &live["platforms"][p]);
+            let (id, login) = (word(&c["id"]), word(&c["login"]));
+            let url = match *p {
+                "Twitch" if !login.is_empty() => format!("https://www.twitch.tv/{login}"),
+                // Kick's addresses have dashes where names have underscores.
+                "Kick" if !login.is_empty() => format!("https://kick.com/{}", login.replace('_', "-")),
+                "YouTube" => {
+                    let chosen = word(&live["broadcast"]);
+                    let it = s.broadcasts.as_array().into_iter().flatten().find(|b| b["id"] == chosen.as_str());
+                    // A private or unlisted stream is nobody's business.
+                    if it.is_some_and(|b| b["privacy"].as_str().is_some_and(|p| !p.eq_ignore_ascii_case("public"))) {
+                        return None;
+                    }
+                    if !chosen.is_empty() { format!("https://www.youtube.com/watch?v={chosen}") } else if !id.is_empty() { format!("https://www.youtube.com/channel/{id}/live") } else { return None }
+                }
+                _ => return None,
+            };
+            Some(json!({ "name": p, "url": url, "live": l["live"] == true, "connected": l["connected"] == true, "viewers": l["viewers"] }))
+        }).collect();
+        let air = json!({
+            "start": live["startedAt"], "name": channel("name"), "picture": channel("picture"), "title": info("title"), "category": info("category"), "art": info("art"), "platforms": platforms
+        });
+        (settings["announce"].clone(), settings["announced"].clone(), air)
+    }
+    pub fn keep_announced(&self, v: Value) {
+        let mut s = self.lock();
+        self.keep(&mut s, &json!({ "announced": v }));
+    }
+    /// What the pages see of it.
+    pub fn announcing(&self, patch: Value) {
+        let mut s = self.lock();
+        let before = s.live["announce"].clone();
+        for (k, v) in patch.as_object().into_iter().flatten() {
+            s.live["announce"][k] = v.clone();
+        }
+        if s.live["announce"] != before {
+            self.emit_live(&s);
         }
     }
 
@@ -1659,6 +1819,33 @@ mod tests {
             say(&hub, "Kick", id, "ana", text);
         }
         assert_eq!(hub.lock().items.iter().map(|i| i["highlight"] == true).collect::<Vec<_>>(), [true, false, false]);
+    }
+
+    #[tokio::test]
+    async fn twitch_pictures_are_looked_up_once_and_only_when_a_chat_shows_them() {
+        let (hub, mut rx, _) = hub();
+        tokio::spawn(hub.clone().faces());
+        hub.action_ready(3, None);
+        say(&hub, "Twitch", "a", "7", "hola");
+        // Reading the titles is the only thing asked for.
+        let people = |cmd: Option<Cmd>| match cmd { Some(Cmd::Action { payload, reply }) if payload["operation"] == "people" => Some((payload["user"].as_str().unwrap().to_string(), reply)), _ => None };
+        while let Ok(Some(cmd)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            assert!(people(Some(cmd)).is_none());
+        }
+        hub.patch(&json!({"overlays":{"copies":{"chat-k3x9":{"set":{"pictures":"round"}}}}})).unwrap();
+        let (who, reply) = people(rx.recv().await).unwrap();
+        assert_eq!(who, "7");
+        reply.send(json!({ "pictures": { "7": "https://p.example/7.png" } })).unwrap();
+        let picture = |hub: &Hub| hub.lock().items.back().unwrap()["picture"].clone();
+        for _ in 0..50 {
+            if picture(&hub) != "" { break }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(picture(&hub), "https://p.example/7.png");
+        say(&hub, "Twitch", "b", "7", "otra");
+        assert_eq!(picture(&hub), "https://p.example/7.png");
+        say(&hub, "Kick", "c", "8", "de kick");
+        assert!(tokio::time::timeout(Duration::from_millis(400), rx.recv()).await.is_err(), "asked again");
     }
 
     #[test]

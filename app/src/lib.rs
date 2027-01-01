@@ -36,6 +36,7 @@ pub struct Options {
     pub pipe_paths: Vec<String>,
     /// Streamer.bot, when it isn't the one in the settings (development and checks).
     pub bot_url: Option<String>,
+    pub discord_url: Option<String>,
 }
 
 impl Options {
@@ -59,6 +60,7 @@ impl Options {
             credential,
             pipe_paths: env("KOSMIK_DISCORD_PIPE").map_or_else(kosmik_voice::ipc::default_pipe_paths, |p| vec![p]),
             bot_url: env("KOSMIK_BOT_URL"),
+            discord_url: env("KOSMIK_DISCORD_URL"),
         }
     }
 }
@@ -157,6 +159,7 @@ impl Suite {
             credential: opts.credential,
             pipe_paths: opts.pipe_paths,
             bot_url: opts.bot_url,
+            discord_url: opts.discord_url,
             on_ask: on_ask.clone(),
         });
         let settings = load_settings(&opts.data_dir);

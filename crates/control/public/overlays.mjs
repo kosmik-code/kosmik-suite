@@ -419,7 +419,7 @@ export function mountOverlays(state) {
     warn.hidden = true;
     const inside = [check(t('part.hide'), p('hide'))];
     if (type !== 'bar') inside.push(range(t('part.size'), p('size'), 30, 300, 5, 100, '%'));
-    inside.push(...(part === 'badge' || part === 'art' ? [] : [color(t('part.color'), p('color'), () => ['label', 'icon', 'bar', 'event'].includes(part) ? at(mine('accent')) || lookNow()[4] : at(mine('text')) || lookNow()[3]), warn]));
+    inside.push(...(['badge', 'art', 'photo'].includes(part) ? [] : [color(t('part.color'), p('color'), () => ['label', 'icon', 'bar', 'event'].includes(part) ? at(mine('accent')) || lookNow()[4] : at(mine('text')) || lookNow()[3]), warn]));
     if (type === 'text') inside.push(fontOf(t('style.font'), p('font')), pick(t('part.weight'), p('weight'), [300, 400, 500, 600, 700, 800, 900].map(w => [String(w), t('weight.' + w)]), true),
       range(t('part.space'), p('space'), -3, 20, 1, 0, ' px'), pick(t('part.caps'), p('caps'), [['upper', t('caps.upper')], ['normal', t('caps.normal')]]), pick(t('part.italic'), p('italic'), [['yes', t('yes')], ['no', t('no')]]));
     const reset = button(t('part.reset'), () => change({ own:{ [current]:{ parts:{ [part]:null } } } }), 'link');
@@ -503,9 +503,12 @@ export function mountOverlays(state) {
     if (kind === 'chat') {
       const every = [['', t('filter.any')], ...platforms.map(p => [p, p])], from = select(every, v => { only = v; loadPreview(); });
       from.value = only;
-      return [current === kind ? labelled(t('ov.chat.one'), from) : choice(t('ov.chat.one'), 'chat.platform', every), choice(t('ov.style'), 'chat.style', [['cards', t('ov.cards')], ['rows', t('ov.sheet')], ['plain', t('ov.plain')]]),
+      const list = [current === kind ? labelled(t('ov.chat.one'), from) : choice(t('ov.chat.one'), 'chat.platform', every), choice(t('ov.style'), 'chat.style', [['cards', t('ov.cards')], ['rows', t('ov.sheet')], ['plain', t('ov.plain')]]),
         number(t('ov.text'), 'chat.size', 12, 64), number(t('ov.rows'), 'chat.limit', 1, 50), number(t('ov.fade'), 'chat.fade', 0, 300, t('ov.fade.hint')),
         number(t('ov.delay'), 'chat.delay', 0, 10, t('ov.delay.hint')), people(t('set.ignore'), 'chat.ignore', t('ov.ignore.hint')), check(t('ov.commands'), 'chat.commands'), check(t('ov.events'), 'chat.events')];
+      const faces = choice(t('ov.photos'), 'chat.pictures', ['', 'round', 'soft', 'square'].map(p => [p, t('ov.photos.' + (p || 'off'))])), lacks = element('p', t('ov.photos.old'), 'hint tone-warn');
+      painters.push(() => { lacks.hidden = !at('chat.pictures') || state.bot.action !== 'ready' || state.bot.actionVersion >= 3; });
+      return [...list.slice(0, 2), faces, lacks, ...list.slice(2)];
     }
     if (kind === 'featured') return [layouts('featured.layout', 'card', 'bar'), number(t('ov.seconds'), 'featured.seconds', 0, 120, t('ov.seconds.hint'))];
     if (kind === 'song') {
@@ -809,7 +812,7 @@ export function mountOverlays(state) {
           return build(!same);
         }
       }
-      if (['hello', 'settings', 'music', 'live'].includes(what)) paint();
+      if (['hello', 'settings', 'music', 'live', 'bot'].includes(what)) paint();
     },
     shown(name) {
       if ((name === 'overlays') === open) return;

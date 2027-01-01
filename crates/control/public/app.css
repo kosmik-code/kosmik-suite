@@ -146,6 +146,34 @@ button.icon.active { background:var(--raised); color:var(--text); }
 .page { width:min(1180px, 100%); margin:0 auto; padding:18px 16px 60px; display:grid; gap:16px; align-content:start; }
 #setup { width:min(700px, 100%); }
 #speech { width:min(820px, 100%); }
+#discord { grid-template-columns:minmax(0, 1fr) minmax(0, 440px); align-items:start; }
+#discord .dc-left { display:grid; gap:16px; }
+#discord .card { display:grid; gap:12px; align-content:start; }
+#discord .card > :is(h2, h3, p, ol) { margin:0; }
+#discord [hidden] { display:none !important; }
+#discord .form { grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); }
+#discord .tone-warn { color:var(--warn); }
+#discord .dc-connect { display:grid; gap:12px; }
+#discord ol { padding-left:20px; display:grid; gap:5px; }
+#discord input[type=color] { flex:0 0 60px; }
+.dc-right { position:sticky; top:62px; display:grid; gap:10px; }
+.dc-right > * { margin:0; }
+/* As it looks there, in Discord's own dark colours. */
+.dc-message { padding:14px; border-radius:8px; background:#1a1a1e; color:#dfe0e2; font:400 15px/1.35 "gg sans","Segoe UI",Inter,sans-serif; overflow-wrap:anywhere; }
+.dc-message > .dc-text { margin-bottom:6px; color:#c9cdfb; }
+.dc-card { display:grid; gap:10px; padding:14px 16px; border:1px solid #303036; border-left:4px solid; border-radius:8px; background:#242429; }
+.dc-card { border-block-color:#303036 !important; border-right-color:#303036 !important; }
+.dc-card hr { width:100%; margin:2px 0; border:0; border-top:1px solid #3a3a41; }
+.dc-row { display:flex; gap:14px; align-items:center; }
+.dc-row > .grow { display:grid; gap:5px; min-width:0; }
+.dc-h1, .dc-h2, .dc-h3 { font-weight:700; font-size:20px; line-height:1.25; }
+.dc-link { color:#6ea8ff; }
+.dc-small { color:#9a9ba3; font-size:12.5px; }
+.dc-thumb { flex:none; align-self:start; width:76px; height:76px; border-radius:8px; object-fit:cover; }
+.dc-shot { display:grid; place-items:center; aspect-ratio:16/9; border-radius:8px; background:#111114; color:#9a9ba3; overflow:hidden; }
+.dc-shot img { width:100%; height:100%; object-fit:cover; }
+.dc-button { flex:none; padding:7px 15px; border:1px solid #3f3f47; border-radius:8px; background:#2f2f36; font-weight:500; }
+@media (max-width:900px) { #discord { grid-template-columns:minmax(0, 1fr); } .dc-right { position:static; order:-1; } }
 #speech .card { display:grid; gap:12px; align-content:start; }
 #speech .card > :is(h2, h3, p) { margin:0; }
 #speech .card > button { justify-self:start; margin:0; }

@@ -4,7 +4,7 @@ import { day, time, turn } from './clock.mjs';
 import { css, parse, tokens, vivid } from './color.mjs';
 import { effects, kindOf, partRules, stacks, viewOf } from './design.mjs';
 import { catalog } from './emotes.mjs';
-import { fillRow, visible } from './feed.mjs';
+import { fillRow, photo, visible } from './feed.mjs';
 import { setLanguage, t } from './i18n.mjs';
 import { play } from './sound.mjs';
 import { clock, element, icon } from './ui.mjs';
@@ -43,7 +43,7 @@ function options() {
   const n = (key, min, max, value) => { const x = parseInt(params.get(key), 10); return Number.isFinite(x) ? Math.min(max, Math.max(min, x)) : value; };
   return {
     platform:params.get('platform') || s.platform, size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
-    style:params.get('style') || s.style, commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
+    style:params.get('style') || s.style, commands:!(params.get('commands') === 'show' || s.commands), events:s.events, photos:s.pictures,
     ignore:[...state.settings.chat.ignore, ...s.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
   };
 }
@@ -57,7 +57,7 @@ function drop(key) {
 function show(key, o, animate) {
   const r = rows.get(key);
   if (!r) return;
-  r.row = fillRow(element('article'), r.m, { map:maps[r.m.source], label, overlay:true });
+  r.row = fillRow(element('article'), r.m, { map:maps[r.m.source], label, overlay:true, photos:o.photos });
   if (animate) r.row.classList.add('enter');
   stage.append(r.row);
   const drawn = [...rows].filter(([, x]) => x.row);
@@ -86,6 +86,7 @@ function redrawChat() {
   for (const key of [...rows.keys()]) drop(key);
   const o = options();
   document.body.style.fontSize = o.size + 'px';
+  document.body.dataset.photos = o.photos;
   for (const name of ['plain', 'rows']) document.body.classList.toggle(name, o.style === name);
   if (state.live.chatHidden && !preview) return;
   for (const m of preview ? [...sample, { kind:'event', key:'s9', at:Date.now(), type:'follow', source:'Twitch', author:'lucia_vt', text:'' }] : state.items) receive(m);
@@ -794,6 +795,12 @@ const state = connect({
     }
     if (what === 'hello') { online = true; for (const [source, sets] of Object.entries(s.emotes)) maps[source] = catalog(sets); }
     if (what === 'emotes') { maps[detail.source] = catalog(detail.sets); if (kind === 'chat') redrawChat(); return; }
+    if (what === 'pictures') {
+      const mine = m => s.pictures[m.source + '/' + m.userId];
+      for (const m of s.items) if (mine(m)) m.picture = mine(m);
+      for (const r of rows.values()) if (mine(r.m)) { r.m.picture = mine(r.m); r.row?.querySelector('.photo')?.replaceWith(photo(r.m)); }
+      return;
+    }
     apply(what);
   },
   item(m, s) {

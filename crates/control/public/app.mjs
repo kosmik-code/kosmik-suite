@@ -1,3 +1,4 @@
+import { mountAnnounce } from './announce.mjs';
 import { connect, save } from './client.mjs';
 import { initialLanguage, language, setLanguage, t, translate } from './i18n.mjs';
 import { mountInfo } from './info.mjs';
@@ -26,7 +27,7 @@ const state = connect({
   link(online) { byId('offline').hidden = online; }
 });
 
-const names = ['live', 'info', 'overlays', 'speech', 'setup'];
+const names = ['live', 'info', 'overlays', 'speech', 'discord', 'setup'];
 // With room for it, Stream info is a panel beside the chat instead of a tab.
 const wide = matchMedia('(min-width:1100px)');
 const together = () => wide.matches && !dock;
@@ -82,7 +83,7 @@ function importDrafts(s) {
 
 const panes = mountPanes(() => all('arranged'));
 const overlays = mountOverlays(state);
-pages = [mountLive(state, go, panes, overlays.obs), mountInfo(state), overlays, mountSpeech(state, overlays.obs), mountSetup(state)];
+pages = [mountLive(state, go, panes, overlays.obs), mountInfo(state), overlays, mountSpeech(state, overlays.obs), mountAnnounce(state), mountSetup(state)];
 words();
 addEventListener('hashchange', navigate);
 wide.onchange = navigate;

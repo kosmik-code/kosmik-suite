@@ -21,7 +21,22 @@ export function visible(m, o) {
   return o.tab !== 'reply' || wantsReply(m, o.names);
 }
 
-export function fillRow(row, m, { map, label, overlay }) {
+// Somebody's picture, or the first letter of their name while there is none.
+export function photo(m) {
+  const box = element('span', [...(m.author || '').replace(/^[^\p{L}\p{N}]+/u, '')][0]?.toUpperCase() || '?', 'photo'), url = imageURL(m.picture);
+  box.setAttribute('aria-hidden', 'true');
+  if (/^#[\da-f]{6}$/i.test(m.color)) box.style.setProperty('--user', m.color);
+  if (url) {
+    const img = element('img');
+    img.alt = '';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => box.replaceChildren(img);
+    img.src = url;
+  }
+  return box;
+}
+
+export function fillRow(row, m, { map, label, overlay, photos }) {
   row.className = 'line' + (m.kind === 'event' ? ' event' : '');
   row.dataset.key = m.key;
   row.replaceChildren();
@@ -33,6 +48,7 @@ export function fillRow(row, m, { map, label, overlay }) {
   const who = overlay ? element('span', '', 'who') : row;
   if (overlay) row.append(who);
   for (const s of sources(m)) who.append(icon(s));
+  if (photos) who.append(photo(m));
   if (m.test) who.append(element('span', 'Test', 'badge'));
   if (m.first && !overlay) row.append(element('span', label?.('first') || '1st', 'badge tone-ok'));
   for (const badge of (m.badges || []).slice(0, 6)) {

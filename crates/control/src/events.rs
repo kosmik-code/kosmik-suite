@@ -74,6 +74,12 @@ fn yes(v: &Value, paths: &[&str]) -> bool {
     paths.iter().any(|p| p.split('.').fold(v, |v, k| &v[k]) == &json!(true))
 }
 
+/// A profile picture, wherever this platform puts it. Twitch chat has none.
+fn picture(v: &Value) -> String {
+    let found = pick(v, &["profileImageUrl", "profilePicture", "user.profileImageUrl", "user.profilePicture", "sender.profilePicture", "avatar"]);
+    if found.starts_with("https://") && found.len() < 500 { found } else { String::new() }
+}
+
 fn chat(source: &str, data: &Value, now: i64) -> Option<Value> {
     // 1.0.7 puts the fields on data; earlier versions nested them under data.message.
     let m = if data["message"].is_object() { &data["message"] } else { data };
@@ -95,6 +101,7 @@ fn chat(source: &str, data: &Value, now: i64) -> Option<Value> {
         "kind": "chat", "key": key, "id": id, "source": source, "at": now, "text": text,
         "author": if author.is_empty() { "Viewer".into() } else { author },
         "userId": pick(user, &["id", "userId"]), "login": pick(user, &["login", "username", "userName"]),
+        "picture": picture(user),
         "color": pick(&json!({ "u": user, "m": m }), &["u.color", "u.chatColor", "m.color"]),
         "mod": yes(user, &["isModerator", "isMod"]) || role == "3" || role == "moderator",
         "owner": yes(user, &["isBroadcaster", "isOwner"]) || role == "4" || role == "broadcaster",
@@ -170,6 +177,7 @@ fn event(source: &str, kind: &str, data: &Value, now: i64) -> Option<Value> {
         "author": author, "count": n, "amount": amount,
         "userId": pick(data, &["targetUser.id", "user.id", "user_id", "from_broadcaster_user_id"]),
         "login": pick(data, &["from_broadcaster_user_login", "user.login", "targetUser.login"]),
+        "picture": picture(data),
         "anonymous": yes(data, &["isAnonymous", "anonymous"]),
         "text": pick(data, &["text", "message", "user_input", "gift.message"]),
         "label": pick(data, &["reward.title", "gift.name", "levelName"]),
@@ -210,8 +218,8 @@ pub fn read(source: &str, kind: &str, data: &Value, now: i64) -> Vec<Signal> {
         },
         (_, "BroadcasterChatConnected" | "BroadcasterEventSubConnected") => platform(json!({ "connected": true })),
         (_, "BroadcasterChatDisconnected" | "BroadcasterEventSubDisconnected") => platform(json!({ "connected": false })),
-        ("Twitch", "StreamUpdate") => vec![Signal::Info(own(), json!({ "title": pick(data, &["status"]), "category": pick(data, &["game.name"]) }))],
-        ("Kick", "ChannelUpdate") => vec![Signal::Info(own(), json!({ "title": pick(data, &["title"]), "category": pick(data, &["categoryName"]) }))],
+        ("Twitch", "StreamUpdate") => vec![Signal::Info(own(), json!({ "title": pick(data, &["status"]), "category": pick(data, &["game.name"]), "art": pick(data, &["game.id", "gameId"]) }))],
+        ("Kick", "ChannelUpdate") => vec![Signal::Info(own(), json!({ "title": pick(data, &["title"]), "category": pick(data, &["categoryName"]), "art": pick(data, &["categoryThumbnail"]) }))],
         ("Twitch", "AdRun") => count(data, &["length_seconds", "duration"]).filter(|_| !test).map(Signal::Ad).into_iter().collect(),
         ("YouTube", k) if k.starts_with("Broadcast") => vec![Signal::Broadcasts],
         _ => event(source, kind, data, now).map(Signal::Item).into_iter().collect(),
@@ -249,8 +257,8 @@ mod tests {
         assert!(m["mod"] == true && m["first"] == true && m["highlight"] == true && m["test"] == false);
         let old = item("Twitch", "ChatMessage", json!({"message":{"msgId":"42","displayName":"Alex","message":"hello"}}));
         assert_eq!((old["key"].as_str(), old["author"].as_str(), old["text"].as_str()), (Some("Twitch/42"), Some("Alex"), Some("hello")));
-        let kick = item("Kick", "ChatMessage", json!({"messageId":"k","text":"x","user":{"id":9,"name":"Bob","isModerator":true}}));
-        assert_eq!(kick["userId"], "9");
+        let kick = item("Kick", "ChatMessage", json!({"messageId":"k","text":"x","user":{"id":9,"name":"Bob","isModerator":true,"profilePicture":"https://files.kick.com/a.webp"}}));
+        assert_eq!((&kick["userId"], &kick["picture"], &m["picture"]), (&json!("9"), &json!("https://files.kick.com/a.webp"), &json!("")));
         assert!(kick["mod"] == true);
         assert!(read("Twitch", "ChatMessage", &json!({"messageId":"1"}), 0).is_empty());
     }

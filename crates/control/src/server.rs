@@ -25,6 +25,7 @@ pub struct App {
     pub obs: Arc<crate::ObsLink>,
     /// One change in OBS at a time: two quick clicks must not add a source twice.
     pub obs_turn: Arc<tokio::sync::Mutex<()>>,
+    pub announcer: Arc<crate::announce::Announcer>,
     /// Where Speaker.bot keeps its settings, when it is on this PC.
     pub speakerbot: crate::Finder,
 }
@@ -188,6 +189,13 @@ pub fn router(app: App) -> Router {
                 Some((Ok::<_, std::convert::Infallible>(Bytes::from(bytes)), (clip, at, end)))
             });
             ([(header::CONTENT_TYPE, "application/octet-stream")], axum::body::Body::from_stream(body)).into_response()
+        }))
+        .route("/api/announce", get(|State(a): S| async move { Json(a.announcer.preview().await) }).post(|State(a): S, Json(b): Json<Value>| async move { answer(a.announcer.act(&b).await) }))
+        .route("/api/announce/shot", get(|State(a): S| async move {
+            match a.announcer.shot().await {
+                Some(picture) => ([(header::CONTENT_TYPE, "image/jpeg")], picture).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
         }))
         .route("/api/settings", put(|State(a): S, Json(b): Json<Value>| async move {
             // Pages don't write the moments list themselves except to delete from it.

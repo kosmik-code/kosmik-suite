@@ -72,7 +72,7 @@ Each overlay has its own design:
 - **Duplicate an overlay.** Give each scene its own chat, or raids a different alert. Every copy has its own design, options and OBS source.
 - **Write your own CSS** for anything else. **Undo** takes back any change made in the editor.
 
-Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, show only one platform, or ignore people such as bots. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
+Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, show only one platform, show profile pictures, or ignore people such as bots. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
 
 ![Side-by-side overlay previews show how different styles change the colors, lettering and frames.](docs/styles.png)
 
@@ -87,6 +87,19 @@ Have the chat and the follows, subs, raids and tips of all three platforms read 
 - **Mute** and **Skip** are in the Live page, the docks and **Settings → Hotkeys**.
 
 **Coming from Speaker.bot?** Add it under **Programs**, enter your voice server if you use one, then press **Bring my settings from Speaker.bot**. Close Speaker.bot and turn Speech on: it answers on the same port, so your Streamer.bot actions keep working. Announcement phrases and paid cloud voices don’t come along.
+
+### Discord announcement
+
+When you go live, **Stream → Discord** posts a card in your server with your title, game, viewers, a picture of the stream and a **Watch** button per platform. It keeps the card up to date, and when you finish it says how it went or deletes it.
+
+1. In Discord, open the channel’s settings and go to **Integrations → Webhooks → New Webhook → Copy Webhook URL**. Anyone with that address can post in the channel, so keep it off stream.
+2. Paste it in **Stream → Discord** and connect it.
+3. Write your own first line, choose who to notify and press **Send a test**. Tests notify nobody, and you can delete them from there.
+4. Press **Announce every stream**. It waits a minute by default, and the **Live** page lets you post it sooner or skip it.
+
+Private and unlisted YouTube streams are left out. The stream picture comes from OBS.
+
+Twitch profile pictures, your own picture and the covers of newer games need the latest code in Streamer.bot. If **Stream → Setup** says there is a newer one, copy it again as in [step 3](#first-setup).
 
 ## Layouts
 
@@ -142,9 +155,10 @@ After a few successful streams, you can uninstall the old apps. Leave “delete 
 
 ## Privacy
 
-The window, docks and overlays are served on this PC. Settings live in `%APPDATA%\Kosmik Suite`, with a folder per section. Treat that folder and its backups as private. They can contain Discord credentials and a manually entered OBS password. The Streamer.bot password is stored in Windows Credential Manager.
+The window, docks and overlays are served on this PC. Settings live in `%APPDATA%\Kosmik Suite`, with a folder per section. Treat that folder and its backups as private. They can contain Discord credentials and a manually entered OBS password. The Streamer.bot password and the address of your Discord webhook are stored in Windows Credential Manager.
 
 - Stream sends your messages, moderation requests and channel changes through Streamer.bot. Chat and overlays can fetch images such as emotes from their providers.
+- The Discord announcement sends its card, and a picture of what OBS is showing if you leave that on, to the webhook you set.
 - Speech sends the words it reads to your voice server, if you set one. Windows voices stay on this PC.
 - Voice reads call activity from Discord on your desktop. It sends login requests to Discord and can load avatars from Discord.
 - Updates check GitHub releases. The Programs internet check tests connections to `twitch.tv` and `1.1.1.1`. Profiles can also open web pages you choose.

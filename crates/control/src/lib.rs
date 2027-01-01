@@ -1,6 +1,7 @@
 //! Stream (Control): the Streamer.bot connection, the state docks and overlays share, and the
 //! local web server. The suite starts it with `start`.
 
+pub mod announce;
 pub mod bot;
 pub mod compat;
 pub mod events;
@@ -49,6 +50,8 @@ pub struct Options {
     pub obs: Arc<ObsLink>,
     /// Name of the Streamer.bot password in Windows Credential Manager.
     pub credential: String,
+    /// Discord, when it isn't the real one (development and tests).
+    pub discord_url: Option<String>,
     /// Where Speaker.bot is, to bring its settings over.
     pub speakerbot: Finder,
 }
@@ -109,6 +112,9 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
     tokio::spawn(follow_layouts(hub.clone(), opts.layouts_url));
     tokio::spawn(speech::run(hub.clone(), opts.obs.clone(), port));
     tokio::spawn(compat::run(hub.clone()));
+    tokio::spawn(hub.clone().faces());
+    let announcer = announce::Announcer::new(hub.clone(), opts.obs.clone(), opts.discord_url);
+    tokio::spawn(announcer.clone().run());
     media::follow(&hub);
     let ticking = hub.clone();
     tokio::spawn(async move {
@@ -119,7 +125,7 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
             ticking.tick(&mut votes);
         }
     });
-    let app = server::App { hub: hub.clone(), port, public_dir: opts.public_dir, obs: opts.obs, obs_turn: Default::default(), speakerbot: opts.speakerbot };
+    let app = server::App { hub: hub.clone(), port, public_dir: opts.public_dir, obs: opts.obs, obs_turn: Default::default(), announcer, speakerbot: opts.speakerbot };
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, server::router(app)).await {
             log::line(format!("server stopped: {e}"));

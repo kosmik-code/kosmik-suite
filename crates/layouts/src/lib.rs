@@ -95,7 +95,7 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
 
     let ObsLink { client: obs, connection } = &*opts.obs;
     let s = store.clone();
-    let watcher = games::GameWatcher::new(Arc::new(move || s.profiles()), Arc::new(games::list_processes), Duration::from_secs(1));
+    let watcher = games::GameWatcher::new(Arc::new(move || s.profiles()), Arc::new(games::list_processes), Some(Arc::new(games::list_windowed)), Duration::from_secs(1));
     // OBS is running but not connected (just opened, or its WebSocket server is still starting): try
     // now rather than at the next retry, so the layout is up as soon as OBS can take it.
     let o = obs.clone();

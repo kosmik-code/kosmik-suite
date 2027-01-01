@@ -181,6 +181,14 @@ export function mountOverlays(state) {
     painters.push(() => set(i, at(path)));
     return labelled(label, i, shared(path));
   }
+  // Names with commas between them. Saved on leaving the field, so a half-written name hides nobody.
+  function people(label, path, hint) {
+    const i = element('input');
+    i.placeholder = t('set.ignore.hint'); i.autocomplete = 'off'; i.spellcheck = false;
+    i.onchange = () => put(path, i.value.split(',').map(s => s.trim()).filter(Boolean));
+    painters.push(() => set(i, at(path).join(', ')));
+    return labelled(label, i, [hint, shared(path)].filter(Boolean).join('. '));
+  }
   function check(label, path, hint) {
     const box = element('div'), row = element('label', '', 'check'), i = element('input');
     i.type = 'checkbox';
@@ -490,7 +498,7 @@ export function mountOverlays(state) {
       from.value = only;
       return [current === kind ? labelled(t('ov.chat.one'), from) : choice(t('ov.chat.one'), 'chat.platform', every), choice(t('ov.style'), 'chat.style', [['cards', t('ov.cards')], ['rows', t('ov.sheet')], ['plain', t('ov.plain')]]),
         number(t('ov.text'), 'chat.size', 12, 64), number(t('ov.rows'), 'chat.limit', 1, 50), number(t('ov.fade'), 'chat.fade', 0, 300, t('ov.fade.hint')),
-        number(t('ov.delay'), 'chat.delay', 0, 10, t('ov.delay.hint')), check(t('ov.commands'), 'chat.commands'), check(t('ov.events'), 'chat.events')];
+        number(t('ov.delay'), 'chat.delay', 0, 10, t('ov.delay.hint')), people(t('set.ignore'), 'chat.ignore', t('ov.ignore.hint')), check(t('ov.commands'), 'chat.commands'), check(t('ov.events'), 'chat.events')];
     }
     if (kind === 'featured') return [layouts('featured.layout', 'card', 'bar'), number(t('ov.seconds'), 'featured.seconds', 0, 120, t('ov.seconds.hint'))];
     if (kind === 'song') {

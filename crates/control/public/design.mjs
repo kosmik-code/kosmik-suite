@@ -29,7 +29,7 @@ export const typeOf = part => ['icon', 'badge', 'art'].includes(part) ? 'picture
 
 // What a copy of an overlay has for itself. store.rs has the same list. The rest is one for all.
 export const keeps = {
-  chat:['platform', 'style', 'size', 'limit', 'fade', 'delay', 'commands', 'events'],
+  chat:['platform', 'style', 'size', 'limit', 'fade', 'delay', 'commands', 'events', 'ignore'],
   featured:['layout'], poll:['layout'], counter:['layout'], screen:['layout'], credits:['layout'],
   song:['layout', 'progress', 'tint', 'paused', 'seconds', 'scroll'], timer:['es', 'en'], title:['seconds'], uptime:['label'],
   clock:['layout', 'hours', 'seconds', 'date', 'label', 'every'], goal:['follow', 'sub', 'custom'],

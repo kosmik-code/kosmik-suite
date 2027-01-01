@@ -264,6 +264,9 @@ async fn api(st: Arc<AppState>, req: Request) -> Res {
                     if let Some(v) = b.get("scene") {
                         d["scene"] = json!(js_string(v));
                     }
+                    if let Some(v) = b.get("fallbackScene") {
+                        d["fallbackScene"] = json!(js_string(v));
+                    }
                     if let Some(v) = b.get("animateMs") {
                         d["animateMs"] = num(js_number(v));
                     }
@@ -274,7 +277,7 @@ async fn api(st: Arc<AppState>, req: Request) -> Res {
                 },
                 |_| {},
             )?;
-            if b.get("scene").is_some() {
+            if b.get("scene").is_some() || b.get("fallbackScene").is_some() {
                 ctl.cancel_scene_switch();
             }
             ctl.forget_applied(); // scene or default may have changed: re-apply
@@ -694,6 +697,8 @@ mod tests {
         assert_eq!(saved["gameplayScene"], "Shared");
         assert_eq!(saved["fallbackScene"], "Chat");
         assert!(saved["defaultProfile"].is_null());
+        let (status, s) = c.json(M::PUT, "/api/settings", Some(json!({ "fallbackScene": "Talking" }))).await;
+        assert_eq!((status, &s["fallbackScene"], &s["scene"]), (200, &json!("Talking"), &json!("Live")));
         obs.stop();
     }
 

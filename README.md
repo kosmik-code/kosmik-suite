@@ -71,7 +71,7 @@ Each overlay has its own design:
 - **Duplicate an overlay.** Give each scene its own chat, or raids a different alert. Every copy has its own design, options and OBS source.
 - **Write your own CSS** for anything else. **Undo** takes back any change made in the editor.
 
-Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, or show only one platform. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
+Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, show only one platform, or ignore people such as bots. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
 
 ![Side-by-side overlay previews show how different styles change the colors, lettering and frames.](docs/styles.png)
 
@@ -80,6 +80,8 @@ Pick English, Spanish or both for each overlay. You can delay chat to give moder
 Arrange your camera, chat and alerts in OBS. Save a layout for when no game is open. Then launch a game, check that OBS captures it and save a second layout with the game’s program.
 
 Layouts remembers source positions and capture targets. If several games are open, the last one you launched wins. Alt-tabbing won’t move your sources. Lock a layout to keep it on screen.
+
+Choose a **Scene when no game is open**, such as a chatting scene. OBS moves there when you close your game and comes back when you open another. If you change scenes yourself, it stays where you put it.
 
 ![Layouts shows the active game and layout alongside saved layouts and their assigned games.](docs/layouts.png)
 

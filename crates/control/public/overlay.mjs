@@ -44,7 +44,7 @@ function options() {
   return {
     platform:params.get('platform') || s.platform, size:n('size', 12, 64, s.size), limit:n('limit', 1, 50, s.limit), fade:preview ? 0 : n('fade', 0, 300, s.fade), delay:preview ? 0 : s.delay,
     style:params.get('style') || s.style, commands:!(params.get('commands') === 'show' || s.commands), events:s.events,
-    ignore:[...state.settings.chat.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
+    ignore:[...state.settings.chat.ignore, ...s.ignore, ...(params.get('ignore') || '').split(',')].map(x => x.trim().toLowerCase()).filter(Boolean)
   };
 }
 function drop(key) {

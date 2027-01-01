@@ -164,7 +164,13 @@ function apply(state) {
   renderHelp();
   renderSteps();
   renderInfo();
-  fillSelect($("#scene"), [["", t("settings.live")], ...S.scenes.map((s) => [s, s])], S.scene);
+  // A saved scene stays in its list while OBS is closed.
+  const scenes = (saved, skip) => [...new Set([...S.scenes, saved])].filter((s) => s && s !== skip).map((s) => [s, s]);
+  fillSelect($("#scene"), [["", t("settings.live")], ...scenes(S.scene)], S.scene);
+  const idle = S.fallbackScene === S.scene ? "" : S.fallbackScene ?? "";
+  fillSelect($("#fallback"), [["", t("idle.stay")], ...scenes(idle, S.scene)], idle);
+  $("#fallback").disabled = !S.scene;
+  $("#fallback-hint").textContent = S.scene ? t("idle.hint", { scene: S.scene }) : t("idle.needsScene");
   fillSelect($("#default"), [["", t("settings.none")], ...S.profiles.map((p) => [p.id, p.name])], S.defaultProfile ?? "");
   if (document.activeElement !== $("#anim")) $("#anim").value = S.animateMs;
   $("#anim-range").value = S.animateMs;
@@ -660,6 +666,7 @@ const saveSettings = async (body) => {
   }
 };
 $("#scene").addEventListener("change", (e) => saveSettings({ scene: e.target.value }));
+$("#fallback").addEventListener("change", (e) => saveSettings({ fallbackScene: e.target.value }));
 $("#default").addEventListener("change", (e) => saveSettings({ defaultProfile: e.target.value }));
 $("#anim").addEventListener("change", (e) => saveSettings({ animateMs: Math.max(0, Math.min(3000, Math.round(Number(e.target.value) || 0))) }));
 $("#anim-range").addEventListener("input", (e) => ($("#anim").value = e.target.value));

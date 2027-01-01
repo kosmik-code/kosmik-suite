@@ -59,6 +59,11 @@
           <span id="layouts-count" class="hint"></span>
         </div>
         <p class="hint rule" data-i18n="layouts.rule">If several of your games are open, the one you started last wins. Switching windows changes nothing.</p>
+        <div class="field idle-scene">
+          <label for="fallback" data-i18n="idle.label">Scene when no game is open</label>
+          <select id="fallback" aria-describedby="fallback-hint"></select>
+          <small id="fallback-hint" class="hint"></small>
+        </div>
         <div id="profiles" class="profiles"></div>
         <div class="actions transfer">
           <button type="button" class="small" id="export" data-i18n="btn.export" data-i18n-attr="title:btn.exportTitle" title="A file with every layout, to keep as a backup, move to another PC or share">Export layouts</button>

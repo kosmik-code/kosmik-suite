@@ -332,6 +332,7 @@ impl Controller {
             }
             if program != from || self.obs.program_revision() != revision {
                 st.scene_switch = None;
+                crate::log::line(format!("[layouts] Left \"{program}\" on screen: only \"{from}\" changes to \"{to}\" by itself"));
                 return Ok(());
             }
             st.scene_switch
@@ -573,7 +574,7 @@ pub mod tests {
         obs.set_target(&fake.url, "");
         let running = Arc::new(Mutex::new(running_set(&["explorer.exe"])));
         let (s, r) = (store.clone(), running.clone());
-        let watcher = GameWatcher::new(Arc::new(move || s.profiles()), Arc::new(move || Ok(r.lock().unwrap().clone())), Duration::from_secs(3));
+        let watcher = GameWatcher::new(Arc::new(move || s.profiles()), Arc::new(move || Ok(r.lock().unwrap().clone())), None, Duration::from_secs(3));
         let ctl = Controller::new(obs.clone(), store.clone(), Some(&watcher));
         obs.start();
         assert!(obs.wait_for(3000, |s| s.state == "connected").await);

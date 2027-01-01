@@ -12,7 +12,7 @@ pub const OVERLAYS: [&str; 19] = [
 ];
 /// What a copy of an overlay has for itself. The rest (your topic, counters, goal numbers) is one for all.
 const OWN: [(&str, &[&str]); 18] = [
-    ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events"]),
+    ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events", "ignore"]),
     ("featured", &["layout"]), ("poll", &["layout"]), ("counter", &["layout"]), ("screen", &["layout"]), ("credits", &["layout"]),
     ("song", &["layout", "progress", "tint", "paused", "seconds", "scroll"]), ("timer", &["es", "en"]), ("title", &["seconds"]), ("uptime", &["label"]),
     ("clock", &["layout", "hours", "seconds", "date", "label", "every"]), ("goal", &["follow", "sub", "custom"]),
@@ -42,6 +42,12 @@ fn choice(v: &Value, options: &[&str]) -> Value {
 }
 fn flag(v: &Value, fallback: bool) -> Value {
     json!(v.as_bool().unwrap_or(fallback))
+}
+
+/// Names of people, with or without the @ in front.
+fn people(v: &Value) -> Value {
+    json!(v.as_array().into_iter().flatten().take(200).filter_map(Value::as_str)
+        .map(|s| text(&json!(s.trim().trim_start_matches('@')), 60, "")).filter(|s| s != "").collect::<Vec<_>>())
 }
 
 fn preset(p: &Value) -> Value {
@@ -169,7 +175,8 @@ fn content(o: &Value) -> Value {
             "style": choice(&o["chat"]["style"], &["cards", "plain", "rows"]),
             "size": number(&o["chat"]["size"], 12, 64, 28), "limit": number(&o["chat"]["limit"], 1, 50, 8),
             "fade": number(&o["chat"]["fade"], 0, 300, 30), "delay": number(&o["chat"]["delay"], 0, 10, 0),
-            "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false)
+            "commands": flag(&o["chat"]["commands"], false), "events": flag(&o["chat"]["events"], false),
+            "ignore": people(&o["chat"]["ignore"])
         }
     })
 }
@@ -243,8 +250,6 @@ pub fn clean(v: &Value) -> Value {
         .map(|(id, t)| (id.clone(), json!({ "name": text(&t["name"], 40, ""), "design": design(&t["design"]) }))).collect();
     let counters: Vec<Value> = o["counters"].as_array().into_iter().flatten().filter(|c| c["id"].as_str().is_some_and(|i| !i.is_empty() && i.len() <= 80)).take(6)
         .map(|c| json!({ "id": c["id"], "name": text(&c["name"], 40, ""), "value": number(&c["value"], 0, 99_999, 0), "show": flag(&c["show"], true) })).collect();
-    let ignore: Vec<Value> = v["chat"]["ignore"].as_array().into_iter().flatten().take(200)
-        .map(|s| text(s, 60, "")).filter(|s| s != "").collect();
     let moments: Vec<Value> = v["moments"].as_array().into_iter().flatten().filter(|m| m["at"].is_i64()).map(|m| json!({
         "at": m["at"], "offset": m["offset"].as_i64(), "note": text(&m["note"], 140, ""), "game": text(&m["game"], 140, ""),
         "marker": flag(&m["marker"], false), "clip": text(&m["clip"], 300, "")
@@ -268,7 +273,7 @@ pub fn clean(v: &Value) -> Value {
         "preset": text(&v["preset"], 80, "manual"),
         "presets": presets,
         "chat": {
-            "ignore": ignore,
+            "ignore": people(&v["chat"]["ignore"]),
             "highlight": text(&v["chat"]["highlight"], 80, ""),
             "commands": flag(&v["chat"]["commands"], false)
         },
@@ -371,13 +376,13 @@ mod tests {
     #[test]
     fn copies_parts_and_themes_keep_only_what_they_should() {
         let mut v = clean(&json!({"overlays":{"chat":{"limit":5},"goal":{"follow":{"value":7}},
-            "copies":{"chat-k3x9":{"name":"Vertical","set":{"platform":"Kick","size":900,"evil":1}},"goal-abc":{"set":{"sub":{"show":true,"value":3}}},
+            "copies":{"chat-k3x9":{"name":"Vertical","set":{"platform":"Kick","size":900,"evil":1,"ignore":["@Nightbot"," ",7,"ana"]}},"goal-abc":{"set":{"sub":{"show":true,"value":3}}},
                 "topic-abc":{},"nope-abc":{},"chat":{},"chat-NO!":{},"chat-a-b":{}},
             "own":{"chat-k3x9":{"look":"pixel","width":9000,"parts":{"name":{"size":900,"color":"#00ff00"},"body":{"hide":false},"evil":{"size":2}},"css":".name{color:red}\n\u{0}"}, "chat-gone":{"look":"pixel"}},
             "themes":{"t1":{"name":"Mine","design":{"look":"ticket","align":"right","parts":{"name":{"hide":true}}}},"bad":4}}}));
         let o = v["overlays"].take();
         assert_eq!(o["copies"].as_object().unwrap().keys().collect::<Vec<_>>(), ["chat-k3x9", "goal-abc", "topic-abc"]);
-        assert_eq!(o["copies"]["chat-k3x9"], json!({ "name": "Vertical", "set": { "platform": "Kick", "style": "cards", "size": 64, "limit": 5, "fade": 30, "delay": 0, "commands": false, "events": false } }));
+        assert_eq!(o["copies"]["chat-k3x9"], json!({ "name": "Vertical", "set": { "platform": "Kick", "style": "cards", "size": 64, "limit": 5, "fade": 30, "delay": 0, "commands": false, "events": false, "ignore": ["Nightbot", "ana"] } }));
         assert_eq!(o["copies"]["goal-abc"]["set"], json!({ "follow": { "show": true }, "sub": { "show": true }, "custom": { "show": false } }));
         let mine = &o["own"]["chat-k3x9"];
         assert_eq!((&mine["look"], &mine["width"], &mine["css"], &o["own"]["chat"]["look"]), (&json!("pixel"), &json!(4096), &json!(".name{color:red}\n"), &json!("studio")));

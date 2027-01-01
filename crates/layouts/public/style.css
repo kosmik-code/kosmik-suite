@@ -28,6 +28,7 @@ label.check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .row-between h2 { margin: 0; }
 .row-between .hint { margin: 0; }
 .hint.rule { margin: -4px 0 14px; }
+.idle-scene { margin-bottom: 18px; max-width: 420px; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .range-row { display: flex; align-items: center; gap: 12px; }
 .range-row input[type="number"] { width: 92px; flex: none; }

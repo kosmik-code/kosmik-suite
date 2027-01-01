@@ -95,6 +95,10 @@ const ES = {
   "new.saved": "Guardado “{name}”.",
 
   "settings.title": "Comportamiento",
+  "idle.label": "Escena cuando no hay ningún juego abierto",
+  "idle.stay": "No cambiar de escena",
+  "idle.hint": "Cuando cerrás tu juego, OBS pasa de “{scene}” a esta escena, y vuelve al abrir otro. Si cambiás de escena vos, se queda donde la pusiste.",
+  "idle.needsScene": "Primero elegí la escena de tus juegos en Ajustes › Escena que controla.",
   "settings.scene": "Escena que controla",
   "settings.live": "La que esté en vivo",
   "settings.default": "Layout predeterminado",
@@ -294,6 +298,10 @@ const EN = {
   "new.saved": "Saved “{name}”.",
 
   "settings.title": "Behaviour",
+  "idle.label": "Scene when no game is open",
+  "idle.stay": "Don't change scenes",
+  "idle.hint": "When you close your game, OBS goes from “{scene}” to this scene, and back when you open another one. If you change scenes yourself, it stays where you put it.",
+  "idle.needsScene": "First choose the scene for your games in Settings › Scene to control.",
   "settings.scene": "Scene to control",
   "settings.live": "Whichever scene is live",
   "settings.default": "Default layout",

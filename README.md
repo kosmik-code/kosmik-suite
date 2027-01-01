@@ -52,13 +52,13 @@ Prefer to stay in OBS? Copy a dock address from **Stream → Setup → OBS docks
 
 ### Overlays
 
-Each of the 19 overlays is a separate transparent browser source. Changes in the editor appear in OBS right away.
+Each of the 20 overlays is a separate transparent browser source. Changes in the editor appear in OBS right away.
 
 ![The overlay editor shows the overlay list on the left, a preview in the middle and appearance controls on the right.](docs/overlays.png)
 
 | Group | Overlays |
 | --- | --- |
-| Chat | Chat, Featured message, Chat poll, Emote rain |
+| Chat | Chat, Voice, Featured message, Chat poll, Emote rain |
 | Support | Alerts, Goals, Latest names |
 | Music | Now playing |
 | Stream | Topic, Counters, Countdown, Stream title, Time live, Clock, Viewers, Links |
@@ -75,6 +75,18 @@ Each overlay has its own design:
 Pick English, Spanish or both for each overlay. You can delay chat to give moderators time to act, show only one platform, or ignore people such as bots. **Clock** can show the time alone, next to your links or taking turns with them. **Now playing** reads Spotify from Windows. If you enable other players and browsers, anything playing on the PC could appear on stream.
 
 ![Side-by-side overlay previews show how different styles change the colors, lettering and frames.](docs/styles.png)
+
+### Speech
+
+Have the chat and the follows, subs, raids and tips of all three platforms read aloud. It starts switched off, in **Stream → Speech**.
+
+- **Pick a voice:** any voice installed in Windows, or a voice server of yours that answers like OpenAI’s speech API, such as Kokoro. A backup voice takes over when the first one fails or the chat runs ahead.
+- **Choose what is read:** platforms, everybody or only subs and mods, every message or only `!say`, and who and which words to leave out. Links and emotes aren’t read. If a message is deleted or its author is banned, the voice stops.
+- **Give viewers their own voices**, chosen by you or drawn from a list. A channel points reward can change them.
+- **Hear it through OBS.** **Add to OBS** creates a source with its own volume in the mixer, which can also show who is speaking. Put it in every scene where it should be heard. Where it’s missing, the sound comes out of the PC instead.
+- **Mute** and **Skip** are in the Live page, the docks and **Settings → Hotkeys**.
+
+**Coming from Speaker.bot?** Add it under **Programs**, enter your voice server if you use one, then press **Bring my settings from Speaker.bot**. Close Speaker.bot and turn Speech on: it answers on the same port, so your Streamer.bot actions keep working. Announcement phrases and paid cloud voices don’t come along.
 
 ## Layouts
 
@@ -102,7 +114,7 @@ Use **Pre-flight** to check OBS, Discord, disk space, internet and your programs
 
 ## Hotkeys, startup and updates
 
-- **Settings → Hotkeys** works in games and with a Stream Deck’s **Hotkey** action. Lock a layout, hide Voice or open OBS and your programs. **Save a moment** does the same as the **Moment** button. It needs Stream turned on, and you choose the key. The suite checks for duplicate shortcuts.
+- **Settings → Hotkeys** works in games and with a Stream Deck’s **Hotkey** action. Lock a layout, hide Voice or open OBS and your programs. **Save a moment** does the same as the **Moment** button, and two more mute or skip the voice. They need Stream turned on, and you choose the keys. The suite checks for duplicate shortcuts.
 - **Start with Windows** helps overlays and docks load when OBS opens. Closing the window leaves the suite in the tray. After five minutes hidden, the window unloads unless it has unsaved changes. If a section stops responding, the suite tries to restart it independently.
 - **Settings → Updates** shows new versions automatically. Choose **Install and restart** when ready. The suite blocks installation when it detects streaming or recording. If OBS is open but doesn’t answer, only confirm once you’ve checked that both have stopped.
 
@@ -133,6 +145,7 @@ After a few successful streams, you can uninstall the old apps. Leave “delete 
 The window, docks and overlays are served on this PC. Settings live in `%APPDATA%\Kosmik Suite`, with a folder per section. Treat that folder and its backups as private. They can contain Discord credentials and a manually entered OBS password. The Streamer.bot password is stored in Windows Credential Manager.
 
 - Stream sends your messages, moderation requests and channel changes through Streamer.bot. Chat and overlays can fetch images such as emotes from their providers.
+- Speech sends the words it reads to your voice server, if you set one. Windows voices stay on this PC.
 - Voice reads call activity from Discord on your desktop. It sends login requests to Discord and can load avatars from Discord.
 - Updates check GitHub releases. The Programs internet check tests connections to `twitch.tv` and `1.1.1.1`. Profiles can also open web pages you choose.
 

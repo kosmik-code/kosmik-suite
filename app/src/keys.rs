@@ -79,6 +79,8 @@ fn run(app: &AppHandle, suite: &Arc<Suite>, action: &str) {
     let (part, id) = action.split_once('.').unwrap_or((action, ""));
     match (part, id) {
         ("control", "moment") => if let Some(c) = h.control { moment(app, c.hub.clone()) },
+        ("control", "speech_skip") => if let Some(c) = h.control { let _ = c.hub.speech(&serde_json::json!({ "do": "skip" })); },
+        ("control", "speech_mute") => if let Some(c) = h.control { let _ = c.hub.speech(&serde_json::json!({ "do": "mute" })); },
         ("voice", "hide") => {
             if let Some(v) = h.voice {
                 v.server.set_hidden(!v.server.hidden());

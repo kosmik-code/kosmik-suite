@@ -633,7 +633,73 @@ function emotes() {
   if (preview && Date.now() > nextSample) { nextSample = Date.now() + 500; fly(document.createTextNode(['🎮', '💜', '😂', '🔥', '🐸', '👏'][Math.floor(Math.random() * 6)])); }
 }
 
-const draw = { chat:() => {}, featured, screen, poll, song, topic, timer, title, uptime, clock:timeOfDay, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
+// ---------- reading aloud ----------
+// Whoever asks first plays a line. Until OBS says whether this source is on stream, it lets others go ahead.
+let air = null, sound, speaking = '', silence = () => {};
+addEventListener('obsSourceActiveChanged', e => { air = e.detail?.active !== false; });
+function speech() {
+  const now = state.live.speech.now, o = settings().speech, mine = !!settings().own[id];
+  if (!params.has('preview')) {
+    const line = mine && now?.obs ? now.id : '';
+    if (line !== speaking) { silence(); speaking = line; if (line) speakLine(line); }
+    if (sound) sound.gain.value = state.settings.speech.volume / 100;
+  }
+  const it = !mine || o.layout === 'hidden' ? null : now && now.kind !== 'asked' ? now : preview ? { id:'s', source:'Twitch', author:'alan_92', kind:'chat', text:'¿Cuándo jugamos de nuevo?' } : null;
+  present(it ? it.id + o.layout + o.text : null, box => {
+    const head = element('header');
+    if (it.source) head.append(icon(it.source));
+    if (it.author) head.append(element('bdi', it.author, 'name'));
+    const waves = element('span', '', 'waves');
+    waves.append(element('i'), element('i'), element('i'));
+    head.append(waves);
+    box.append(head);
+    // The hidden chat includes what is being read.
+    if (o.text && !(state.live.chatHidden && !preview)) line(box, it.text, 'said');
+  }, 'speech-' + o.layout);
+}
+async function speakLine(key) {
+  if (air === false) return;
+  if (air === null) await new Promise(r => setTimeout(r, 300));
+  if (speaking !== key) return;
+  const tell = what => fetch('/api/speech', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ do:what, id:key }) }).then(r => r.json()).catch(() => ({}));
+  if (!(await tell('start')).play) return;
+  const stop = new AbortController(), parts = new Set();
+  let over = false, last = Promise.resolve();
+  silence = () => { over = true; stop.abort(); for (const p of parts) { p.onended = null; try { p.stop(); } catch { /* It had finished. */ } } silence = () => {}; };
+  if (speaking !== key) silence();
+  try {
+    if (!sound) { const c = new AudioContext({ sampleRate:24000 }); sound = c.createGain(); sound.gain.value = state.settings.speech.volume / 100; sound.connect(c.destination); }
+    const c = sound.context;
+    if (c.state !== 'running') await Promise.race([c.resume(), new Promise(r => setTimeout(r, 1000))]);
+    const reader = (await fetch('/api/speech/' + key, { signal:stop.signal })).body.getReader();
+    let at = 0, left = new Uint8Array();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (over || done) break;
+      // A piece can end in the middle of a sample.
+      const all = new Uint8Array(left.length + value.length);
+      all.set(left);
+      all.set(value, left.length);
+      const n = all.length >> 1, view = new DataView(all.buffer);
+      left = all.slice(n * 2);
+      if (!n) continue;
+      const buffer = c.createBuffer(1, n, 24000), samples = buffer.getChannelData(0);
+      for (let i = 0; i < n; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
+      const part = c.createBufferSource();
+      part.buffer = buffer;
+      part.connect(sound);
+      at = Math.max(at, c.currentTime + .06);
+      part.start(at);
+      at += buffer.duration;
+      parts.add(part);
+      last = new Promise(r => { part.onended = () => { parts.delete(part); r(); }; });
+    }
+    if (!over) await last;
+  } catch { /* Cut short, or this page can't make sound. */ }
+  tell('played');
+}
+
+const draw = { chat:() => {}, speech, featured, screen, poll, song, topic, timer, title, uptime, clock:timeOfDay, counter, credits, alert, goal, latest, viewers, links, camera, emotes }[kind] || (() => {});
 
 // ---------- appearance ----------
 const names = ['panel', 'text', 'muted', 'accent', 'track', 'fill', 'twitch', 'kick', 'youtube'];
@@ -706,7 +772,7 @@ function apply(what) {
 }
 const state = connect({
   // The Live page only talks about alerts when a source shows them.
-  query:kind === 'alert' && !preview ? '?show=alert' : '',
+  query:!preview && ['alert', 'speech'].includes(kind) ? '?show=' + kind : '',
   change(what, s, detail) {
     if (what === 'hello' || what === 'live') {
       const examples = params.has('preview') || !!s.live.samples;

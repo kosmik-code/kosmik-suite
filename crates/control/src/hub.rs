@@ -9,10 +9,11 @@ use crate::store::{PLATFORMS, SCREENS, Store};
 use axum::extract::ws::Utf8Bytes;
 use kosmik_core::link::ObsLink;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use crate::voices::Clip;
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 
 const HISTORY: usize = 400;
 /// Votes still count this long after the timer, because viewers see the stream late.
@@ -38,6 +39,9 @@ pub struct Hub {
     fixed_bot: Option<String>,
     /// The suite's connection to OBS. Without one (tests) a moment has no replay.
     pub obs: OnceLock<Arc<ObsLink>>,
+    /// Lines being made or heard. Locked only for a moment, and never while waiting for the rest.
+    clips: Mutex<Vec<(Value, Arc<Clip>)>>,
+    speech: Notify,
 }
 
 /// What OBS says about its stream: for how long it runs (None: it doesn't) and the extra outputs with whether each is on.
@@ -75,6 +79,9 @@ struct Inner {
     /// Since when each extra output is on, and since when each expected one is off.
     on_since: HashMap<String, i64>,
     off_since: HashMap<String, i64>,
+    /// Lines waiting to be read aloud, and who wrote the last one.
+    lines: VecDeque<Value>,
+    spoke: String,
 }
 
 fn blank_live() -> Value {
@@ -84,7 +91,8 @@ fn blank_live() -> Value {
         "platforms": platforms, "info": {}, "broadcast": "", "featured": null, "timers": {}, "poll": null,
         "chatHidden": false, "chatSince": null, "ad": null, "credits": null, "samples": null, "startedAt": null, "handled": null,
         "alert": null, "alertsWaiting": 0, "alertsPaused": false, "alertPages": 0,
-        "missing": [], "quiet": []
+        "missing": [], "quiet": [],
+        "speech": { "muted": false, "paused": false, "waiting": 0, "making": null, "now": null, "error": null, "pages": 0, "compat": null }
     })
 }
 
@@ -95,12 +103,12 @@ impl Hub {
         let (bot, rx) = mpsc::unbounded_channel();
         let inner = Inner {
             store, items: VecDeque::new(), live: blank_live(), broadcasts: json!([]), emotes: Map::new(), own: vec![], votes: HashMap::new(), music: Value::Null, art: None, thanks: vec![], stopped: 0, gift: (String::new(), 0), alerts: VecDeque::new(), alert_at: 0,
-            on_air: false, from_obs: false, on_since: HashMap::new(), off_since: HashMap::new(),
+            on_air: false, from_obs: false, on_since: HashMap::new(), off_since: HashMap::new(), lines: VecDeque::new(), spoke: String::new(),
             bot: json!({ "state": "connecting", "version": null, "action": "unknown", "actionVersion": 0, "latest": bot::ACTION_VERSION }),
             layouts: json!({ "online": false, "profiles": [], "active": null, "wanted": null, "locked": false, "since": 0 }),
         };
         let (tx, _) = broadcast::channel(512);
-        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot, obs: OnceLock::new() }), rx)
+        (Arc::new(Hub { inner: Mutex::new(inner), tx, bot, credential, fixed_bot, obs: OnceLock::new(), clips: Mutex::new(vec![]), speech: Notify::new() }), rx)
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -480,6 +488,9 @@ impl Hub {
             s.items.remove(old);
         }
         self.emit(s, json!({ "t": "item", "item": item }));
+        if !part_of_gift {
+            self.read_aloud(s, &item);
+        }
     }
 
     /// Marks rows as removed. Docks dim them; overlays drop them at once.
@@ -489,6 +500,7 @@ impl Hub {
             i["removed"] = json!(why);
             keys.push(i["key"].clone());
         }
+        self.unsay(s, |l| keys.contains(&l["key"]));
         if s.live["featured"].is_object() && matches(&s.live["featured"]["item"]) {
             s.live["featured"] = Value::Null;
             self.emit_live(s);
@@ -501,6 +513,7 @@ impl Hub {
         let theirs = |i: &Value| i["source"] == source && ((!id.is_empty() && i["userId"] == id)
             || (!login.is_empty() && ["login", "author"].iter().any(|k| i[*k].as_str().is_some_and(|n| n.eq_ignore_ascii_case(login)))));
         s.alerts.retain(|a| !theirs(a));
+        self.unsay(s, theirs);
         if theirs(&s.live["alert"]["item"]) {
             s.live["alert"] = Value::Null;
             self.emit_live(s);
@@ -724,6 +737,253 @@ impl Hub {
         s.live["alert"] = json!({ "item": item, "shownAt": t, "until": t + long });
         s.live["alertsWaiting"] = json!(s.alerts.len());
         true
+    }
+
+    // ---------- reading aloud ----------
+
+    fn emotes_of(s: &Inner, item: &Value) -> HashSet<String> {
+        let name = |e: &Value| e["name"].as_str().or(e["Name"].as_str()).map(String::from);
+        let sets = &s.emotes.get(item["source"].as_str().unwrap_or("")).cloned().unwrap_or_default();
+        let mut all: HashSet<String> = item["emotes"].as_array().into_iter().flatten().filter_map(name).collect();
+        for group in ["ffzEmotes", "bttvEmotes", "sevenTvEmotes", "userEmotes"] {
+            // Of the streamer's own, only the ones everybody has: the rest come with the message.
+            let usable = |e: &&Value| group != "userEmotes" || ["youtube", "twitch_globals"].iter().any(|t| e["type"] == *t || e["Type"] == *t);
+            all.extend(sets[group].as_array().into_iter().flatten().filter(usable).filter_map(name));
+        }
+        all
+    }
+
+    /// Whether chat and events are read right now.
+    fn listening(&self, s: &Inner) -> bool {
+        let cfg = &s.store.data["speech"];
+        let open = self.obs.get().is_none_or(|o| o.client.connected());
+        cfg["on"] == true && s.live["speech"]["muted"] != true && match cfg["when"].as_str() {
+            Some("live") => !s.live["startedAt"].is_null(),
+            Some("always") => true,
+            _ => open,
+        }
+    }
+
+    fn read_aloud(&self, s: &mut Inner, item: &Value) {
+        if !self.listening(s) {
+            return;
+        }
+        let who = format!("{}/{}", item["source"].as_str().unwrap_or(""), [&item["userId"], &item["author"]].into_iter().find_map(|v| v.as_str().filter(|t| !t.is_empty())).unwrap_or(""));
+        let reroll = s.store.data["speech"]["reroll"].as_str().unwrap_or("").to_string();
+        if item["type"] == "reward" && !reroll.is_empty() && item["label"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(&reroll)) {
+            let n = s.store.data["speech"]["rolls"][&who].as_i64().unwrap_or(0) + 1;
+            self.keep(s, &json!({ "speech": { "rolls": { who: n } } }));
+            return;
+        }
+        let emotes = Self::emotes_of(s, item);
+        let cfg = &s.store.data["speech"];
+        let said = if item["kind"] == "chat" { crate::speech::chat(cfg, item, &emotes, &s.spoke) } else { crate::speech::announce(cfg, item, &emotes) };
+        let Some(said) = said else { return };
+        let voice = crate::speech::voice(cfg, item, cfg["rolls"][&who].as_i64().unwrap_or(0));
+        if item["kind"] == "chat" {
+            s.spoke = item["author"].as_str().unwrap_or("").into();
+        }
+        self.queue_line(s, json!({
+            "kind": item["kind"], "key": item["key"], "source": item["source"], "author": item["author"], "userId": item["userId"], "login": item["login"],
+            "type": item["type"], "text": said, "say": said, "voice": voice
+        }));
+    }
+
+    fn queue_line(&self, s: &mut Inner, mut line: Value) {
+        line["id"] = json!(uuid::Uuid::new_v4().to_string());
+        line["at"] = json!(now());
+        s.lines.push_back(line);
+        // A chat that runs away: the oldest message goes, never an event or something that was asked for.
+        let limit = s.store.data["speech"]["limit"].as_u64().unwrap_or(15) as usize;
+        while s.lines.len() > limit {
+            let old = s.lines.iter().position(|l| l["kind"] == "chat").unwrap_or(0);
+            s.lines.remove(old);
+        }
+        self.speech_changed(s);
+    }
+    fn speech_changed(&self, s: &mut Inner) {
+        s.live["speech"]["waiting"] = json!(s.lines.len());
+        self.emit_live(s);
+        self.speech.notify_one();
+    }
+    fn clips(&self) -> MutexGuard<'_, Vec<(Value, Arc<Clip>)>> {
+        self.clips.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Takes back what was going to be said, also in the middle of a word.
+    fn unsay(&self, s: &mut Inner, which: impl Fn(&Value) -> bool) {
+        let before = s.lines.len();
+        s.lines.retain(|l| !which(l));
+        for (_, clip) in self.clips().iter().filter(|(l, _)| which(l)) {
+            clip.cancel();
+        }
+        if s.lines.len() != before {
+            self.speech_changed(s);
+        }
+    }
+
+    pub fn speech_settings(&self) -> Value {
+        self.lock().store.data["speech"].clone()
+    }
+    /// Until something changes, or a moment passes.
+    pub async fn speech_wait(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.speech.notified()).await;
+    }
+    pub fn speech_paused(&self) -> bool {
+        self.lock().live["speech"]["paused"] == true
+    }
+    pub fn speech_pages(&self) -> bool {
+        self.lock().live["speech"]["pages"].as_i64() > Some(0)
+    }
+    /// The next line to make, or None while there is none or it is paused.
+    pub fn speech_next(&self) -> Option<Value> {
+        let mut s = self.lock();
+        if s.live["speech"]["paused"] == true || s.lines.is_empty() {
+            return None;
+        }
+        let old = now() - s.store.data["speech"]["old"].as_i64().unwrap_or(120) * 1000;
+        s.lines.retain(|l| l["kind"] != "chat" || l["at"].as_i64() >= Some(old));
+        let line = s.lines.pop_front().map(|mut l| {
+            let cfg = &s.store.data["speech"];
+            let (rush, backup) = (cfg["rush"].as_u64().unwrap_or(0) as usize, cfg["backup"].as_str().unwrap_or(""));
+            if rush > 0 && s.lines.len() >= rush && !backup.is_empty() && l["kind"] == "chat" {
+                l["voice"] = json!(backup);
+            }
+            l
+        });
+        s.live["speech"]["waiting"] = json!(s.lines.len());
+        if line.is_none() {
+            self.emit_live(&s);
+        }
+        line
+    }
+    pub fn speech_making(&self, line: &Value, clip: &Arc<Clip>) {
+        let mut s = self.lock();
+        let mut clips = self.clips();
+        clips.retain(|(l, _)| l["id"] != line["id"]);
+        clips.push((line.clone(), clip.clone()));
+        drop(clips);
+        // Deleted in the moment between leaving the queue and getting here.
+        if line["kind"] == "chat" && line["key"].is_string() && s.items.iter().any(|i| i["key"] == line["key"] && !i["removed"].is_null()) {
+            clip.cancel();
+        }
+        s.live["speech"]["making"] = line["id"].clone();
+        self.emit_live(&s);
+    }
+    pub fn speech_now(&self, line: &Value, obs: bool) {
+        let mut s = self.lock();
+        let volume = s.store.data["speech"]["volume"].clone();
+        s.live["speech"]["now"] = json!({ "id": line["id"], "key": line["key"], "kind": line["kind"], "type": line["type"], "source": line["source"], "author": line["author"], "text": line["text"], "voice": line["voice"], "obs": obs, "volume": volume });
+        if s.live["speech"]["making"] == line["id"] {
+            s.live["speech"]["making"] = Value::Null;
+        }
+        self.emit_live(&s);
+    }
+    pub fn speech_over(&self, line: &Value, error: Option<String>) {
+        let mut s = self.lock();
+        self.clips().retain(|(l, _)| l["id"] != line["id"]);
+        let spoke = s.live["speech"]["now"]["id"] == line["id"];
+        for k in ["now", "making"] {
+            if s.live["speech"][k]["id"] == line["id"] || s.live["speech"][k] == line["id"] {
+                s.live["speech"][k] = Value::Null;
+            }
+        }
+        if let Some(e) = &error {
+            crate::log::line(format!("[speech] not heard: {e}"));
+        }
+        if error.is_some() || spoke && line["voice"] == s.store.data["speech"]["voice"] {
+            s.live["speech"]["error"] = json!(error);
+        }
+        self.emit_live(&s);
+    }
+    /// The chosen voice failed and the other one spoke for it.
+    pub fn speech_trouble(&self, why: Option<String>) {
+        let mut s = self.lock();
+        s.live["speech"]["error"] = json!(why);
+        self.emit_live(&s);
+    }
+    pub fn speech_page(&self, by: i64) {
+        let mut s = self.lock();
+        s.live["speech"]["pages"] = json!((s.live["speech"]["pages"].as_i64().unwrap_or(0) + by).max(0));
+        self.emit_live(&s);
+    }
+    pub fn speech_compat(&self, state: Value) {
+        let mut s = self.lock();
+        if s.live["speech"]["compat"] != state {
+            s.live["speech"]["compat"] = state;
+            self.emit_live(&s);
+        }
+    }
+    pub fn clip(&self, id: &str) -> Option<Arc<Clip>> {
+        self.clips().iter().find(|(l, _)| l["id"] == id).map(|(_, c)| c.clone())
+    }
+
+    /// Somebody asked for these words: a page, a hotkey or another program.
+    pub fn say(&self, text: &str, voice: Option<&str>, filter: bool) -> Reply {
+        let mut s = self.lock();
+        let mut cfg = s.store.data["speech"].clone();
+        cfg["words"] = json!(300);
+        if !filter {
+            cfg["block"] = json!([]);
+        }
+        let said = crate::speech::words(&cfg, text, &HashSet::new()).ok_or((400, "nothing_to_say"))?;
+        let voice = voice.filter(|v| !v.is_empty()).map_or_else(|| crate::speech::voice(&cfg, &json!({ "kind": "chat" }), 0), String::from);
+        // The voice everybody has, not one that is drawn for a viewer.
+        let voice = if cfg["each"] == true && voice != cfg["voice"] && !cfg["aliases"].as_array().is_some_and(|a| a.iter().any(|x| x["voice"] == voice.as_str())) { cfg["voice"].as_str().filter(|v| !v.is_empty()).unwrap_or(&voice).to_string() } else { voice };
+        self.queue_line(&mut s, json!({ "kind": "asked", "key": null, "source": "", "author": "", "type": null, "text": said, "say": said, "voice": voice }));
+        Ok(json!({ "ok": true }))
+    }
+
+    pub fn speech(&self, body: &Value) -> Reply {
+        let ok = || Ok(json!({ "ok": true }));
+        let id = body["id"].as_str().unwrap_or("");
+        match body["do"].as_str() {
+            Some("say") => self.say(body["text"].as_str().unwrap_or(""), body["voice"].as_str(), false),
+            // A source in OBS takes the line, and says when it has finished.
+            Some("start") => Ok(json!({ "play": self.clip(id).is_some_and(|c| c.take()) })),
+            Some("played") => {
+                if let Some(c) = self.clip(id) { c.played() }
+                ok()
+            }
+            Some("skip") => {
+                let now = self.lock().live["speech"]["now"]["id"].clone();
+                match self.clip(now.as_str().unwrap_or("")) {
+                    Some(c) => c.cancel(),
+                    // Nothing is heard yet: what is being made is what would come next.
+                    None => if let Some((_, c)) = self.clips().first() { c.cancel() },
+                }
+                ok()
+            }
+            Some("clear") => {
+                let mut s = self.lock();
+                let now = s.live["speech"]["now"]["id"].clone();
+                self.unsay(&mut s, |l| l["id"] != now);
+                ok()
+            }
+            Some(what @ ("pause" | "mute")) => {
+                let mut s = self.lock();
+                let on = body["on"].as_bool().unwrap_or(s.live["speech"][if what == "pause" { "paused" } else { "muted" }] != true);
+                s.live["speech"][if what == "pause" { "paused" } else { "muted" }] = json!(on);
+                self.speech_changed(&mut s);
+                Ok(json!({ "ok": true, "on": on }))
+            }
+            Some("read") => {
+                let item = self.find(body["key"].as_str().unwrap_or(""))?;
+                let mut s = self.lock();
+                let emotes = Self::emotes_of(&s, &item);
+                let mut cfg = s.store.data["speech"].clone();
+                // Chosen by hand, so what is usually left out doesn't count here.
+                cfg["block"] = json!([]);
+                cfg["events"]["on"] = json!(true);
+                if let Some(kind) = crate::speech::event_of(&item) { cfg["events"][kind]["on"] = json!(true) }
+                let said = if item["kind"] == "chat" { crate::speech::words(&cfg, item["text"].as_str().unwrap_or(""), &emotes) } else { crate::speech::announce(&cfg, &item, &emotes) };
+                let said = said.ok_or((400, "nothing_to_say"))?;
+                let who = format!("{}/{}", item["source"].as_str().unwrap_or(""), item["userId"].as_str().unwrap_or(""));
+                let voice = crate::speech::voice(&cfg, &item, cfg["rolls"][&who].as_i64().unwrap_or(0));
+                self.queue_line(&mut s, json!({ "kind": "asked", "key": item["key"], "source": item["source"], "author": item["author"], "userId": item["userId"], "login": item["login"], "type": item["type"], "text": said, "say": said, "voice": voice }));
+                ok()
+            }
+            _ => Err((400, "invalid")),
+        }
     }
 
     // ---------- what OBS sends ----------
@@ -1541,5 +1801,78 @@ mod tests {
         assert_eq!(r["error"], "disconnected");
         assert_eq!(hub.lock().items[0]["removed"], "banned");
         assert!(hub.moderate("Kick/1", "explode").await.is_err());
+    }
+
+    fn aloud(patch: Value) -> Arc<Hub> {
+        let (hub, _rx, _) = hub();
+        hub.patch(&json!({ "speech": { "on": true, "when": "always", "voice": "server:a" } })).unwrap();
+        hub.patch(&json!({ "speech": patch })).unwrap();
+        hub
+    }
+    fn waiting(hub: &Hub) -> Vec<String> {
+        hub.lock().lines.iter().map(|l| l["say"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn the_queue_keeps_the_newest_and_forgets_what_was_deleted() {
+        let hub = aloud(json!({ "limit": 3, "platforms": { "Kick": false } }));
+        say(&hub, "Twitch", "1", "ana", "uno");
+        say(&hub, "Kick", "2", "ana", "en kick no");
+        say(&hub, "Twitch", "3", "ana", "!comando");
+        say(&hub, "Twitch", "4", "troll", "dos");
+        say(&hub, "YouTube", "5", "beto", "tres");
+        assert_eq!(waiting(&hub), ["uno", "dos", "tres"]);
+        for s in events::read("Twitch", "Follow", &json!({ "eventId": "f", "user": { "id": "x", "name": "Clara", "login": "clara" } }), now()) { hub.signal(s); }
+        assert_eq!(waiting(&hub), ["dos", "tres", "Clara te empezó a seguir"], "the oldest message makes room");
+        hub.signal(Signal::Purge { source: "Twitch".into(), id: "troll".into(), login: String::new() });
+        assert_eq!(waiting(&hub), ["tres", "Clara te empezó a seguir"]);
+        // The one being heard is cut too.
+        let (line, clip) = (hub.speech_next().unwrap(), Arc::new(Clip::default()));
+        hub.speech_making(&line, &clip);
+        hub.speech_now(&line, false);
+        hub.signal(Signal::Purge { source: "YouTube".into(), id: "beto".into(), login: String::new() });
+        assert!(clip.cancelled());
+        hub.speech_over(&line, None);
+        assert!(hub.lock().live["speech"]["now"].is_null());
+        hub.speech(&json!({ "do": "mute" })).unwrap();
+        say(&hub, "Twitch", "6", "ana", "callado");
+        hub.speech(&json!({ "do": "clear" })).unwrap();
+        assert_eq!(waiting(&hub), Vec::<String>::new());
+        // Asked for by hand, it speaks even muted.
+        hub.speech(&json!({ "do": "read", "key": "Twitch/6" })).unwrap();
+        assert_eq!(waiting(&hub), ["callado"]);
+    }
+
+    #[test]
+    fn a_long_queue_hurries_old_messages_expire_and_the_reward_changes_the_voice() {
+        let hub = aloud(json!({ "backup": "pc:b", "rush": 2, "each": true, "pool": ["server:x", "server:y"], "reroll": "Reroll Voice" }));
+        for i in 0..3 { say(&hub, "Twitch", &i.to_string(), "ana", &format!("mensaje {i}")); }
+        let (first, second) = (hub.speech_next().unwrap(), hub.speech_next().unwrap());
+        assert_eq!(first["voice"], "pc:b", "two more were waiting");
+        let before = second["voice"].clone();
+        assert!(before.as_str().unwrap().starts_with("server:"));
+        hub.lock().lines[0]["at"] = json!(now() - 500_000);
+        assert!(hub.speech_next().is_none());
+        let reward = json!({ "redemptionId": "r", "reward": { "title": "reroll voice" }, "user": { "id": "ana", "name": "ana", "login": "ana" } });
+        for s in events::read("Twitch", "RewardRedemption", &reward, now()) { hub.signal(s); }
+        say(&hub, "Twitch", "9", "ana", "otra");
+        assert_ne!(hub.speech_next().unwrap()["voice"], before);
+    }
+
+    #[test]
+    fn it_answers_like_speakerbot() {
+        let hub = aloud(json!({ "aliases": [{ "name": "Jarvis", "voice": "server:mora" }], "block": ["feo"] }));
+        let ask = |v: Value| crate::compat::handle(&hub, &v);
+        assert_eq!(ask(json!({ "id": "1", "request": "Speak", "voice": "jarvis", "message": "hola feo" })), json!({ "id": "1", "status": "ok" }));
+        ask(json!({ "command": "speak", "voice": "basic", "message": "nadie se llama así" }));
+        assert_eq!(ask(json!({ "id": "2", "request": "Speak", "message": "hola feo", "badWordFilter": true }))["status"], "error");
+        assert_eq!((ask(json!({ "id": "3", "request": "GetInfo" }))["result"]["apiVersion"].clone(), ask(json!({ "request": "Nope" }))["status"].clone()), (json!(2), json!("error")));
+        let lines: Vec<Value> = std::iter::from_fn(|| hub.speech_next()).map(|l| l["voice"].clone()).collect();
+        assert_eq!(lines, ["server:mora", "server:a"]);
+        ask(json!({ "request": "Pause" }));
+        ask(json!({ "request": "Speak", "message": "espera" }));
+        assert!(hub.speech_paused() && hub.speech_next().is_none());
+        ask(json!({ "request": "Mode", "mode": "command" }));
+        assert_eq!(hub.speech_settings()["chat"], "command");
     }
 }

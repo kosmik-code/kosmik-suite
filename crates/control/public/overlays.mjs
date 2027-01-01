@@ -7,11 +7,11 @@ import { platforms } from './publish.mjs';
 import { play, sounds } from './sound.mjs';
 import { button, byId, copy, element, toast } from './ui.mjs';
 
-const groups = [['chat', ['chat', 'featured', 'poll', 'emotes']], ['support', ['alert', 'goal', 'latest']], ['music', ['song']],
+const groups = [['chat', ['chat', 'speech', 'featured', 'poll', 'emotes']], ['support', ['alert', 'goal', 'latest']], ['music', ['song']],
   ['stream', ['topic', 'counter', 'timer', 'title', 'uptime', 'clock', 'viewers', 'links']], ['screens', ['screen', 'credits', 'camera']]];
 const kinds = groups.flatMap(g => g[1]);
 const songs = { card:[540, 152], compact:[440, 104], cover:[320, 440] };
-const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900], alert:[800, 240], emotes:[900, 700] };
+const sizes = { chat:[600, 900], featured:[900, 320], poll:[640, 560], topic:[800, 180], counter:[540, 150], timer:[420, 160], title:[840, 170], uptime:[440, 100], screen:[1280, 600], credits:[720, 900], alert:[800, 240], emotes:[900, 700], speech:[640, 220] };
 // The ones with words of their own. The rest only show names, numbers or what you typed.
 const spoken = ['chat', 'featured', 'poll', 'alert', 'goal', 'latest', 'topic', 'timer', 'uptime', 'clock', 'screen', 'credits'];
 const cameras = { wide:[640, 376], classic:[560, 431], square:[440, 444], tall:[370, 640], round:[440, 444] };
@@ -29,7 +29,8 @@ const special = {
   viewers:o => [o.viewers.each ? 560 : 260, 90],
   links:o => [560, o.links.layout === 'turns' ? 100 : 56 + 46 * (o.links.list.filter(l => l.text).length || 3)],
   clock:o => [{ alone:460, beside:900, turns:600 }[o.clock.layout], 122 + (o.clock.label ? 36 : 0) + (o.clock.date ? 36 : 0)],
-  camera:o => cameras[o.camera.shape]
+  camera:o => cameras[o.camera.shape],
+  speech:o => o.speech.layout === 'bar' && [1100, 110]
 };
 const looks = [['studio', 'Studio', '#131319', '#ecebf2', '#f3b562', 'Bahnschrift'], ['daylight', 'Daylight', '#fafafc', '#1c1a24', '#95540a', 'Bahnschrift'], ['pixel', 'Pixel', '#24223f', '#f3e9d2', '#ffcf8b', 'Consolas'],
   ['print', 'Print', '#eef0eb', '#15181b', '#b8281c', 'Georgia'], ['trackside', 'Trackside', '#101e22', '#f2f7f5', '#d5ee50', 'Bahnschrift'],
@@ -487,6 +488,12 @@ export function mountOverlays(state) {
       const seconds = number(t('links.seconds'), 'links.seconds', 3, 120), rest = number(t('links.rest'), 'links.rest', 0, 900, t('links.rest.hint'));
       painters.push(() => { seconds.hidden = rest.hidden = at('links.layout') !== 'turns'; });
       return [linkRows(), layouts('links.layout', 'turns', 'list'), seconds, rest];
+    }
+    if (kind === 'speech') {
+      const more = element('div', '', 'link-list'), set = element('a', t('ov.speech.open'));
+      set.href = '#speech';
+      more.append(element('p', t('ov.speech.hint'), 'hint'), set);
+      return [more, layouts('speech.layout', 'card', 'bar', 'hidden'), check(t('ov.speech.text'), 'speech.text')];
     }
     if (kind === 'camera') return [choice(t('camera.shape'), 'camera.shape', ['wide', 'classic', 'square', 'tall', 'round'].map(s => [s, t('camera.' + s)])), text(t('camera.name'), 'camera.name', 40), text(t('ov.line'), 'camera.line', 60), element('p', t('camera.hint'), 'hint')];
     if (kind === 'emotes') return [choice(t('emotes.when'), 'emotes.when', ['all', 'combo'].map(w => [w, t('emotes.' + w)])), number(t('emotes.size'), 'emotes.size', 32, 200), number(t('emotes.limit'), 'emotes.limit', 3, 60)];

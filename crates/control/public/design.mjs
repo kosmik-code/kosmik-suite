@@ -23,7 +23,8 @@ export const parts = {
   links:{ body:'.link bdi', icon:'.link .mark' },
   screen:{ label:'.kicker', title:'.headline', second:'.second', body:'.panel .line', number:'.left' },
   credits:{ title:'.headline', second:'.second', label:'.kicker', name:'.person bdi', icon:'.person .mark' },
-  camera:{ name:'.plate-name', second:'.plate-line' }
+  camera:{ name:'.plate-name', second:'.plate-line' },
+  speech:{ name:'.name', body:'.said', icon:'.mark' }
 };
 export const typeOf = part => ['icon', 'badge', 'art'].includes(part) ? 'picture' : part === 'bar' ? 'bar' : 'text';
 
@@ -35,7 +36,7 @@ export const keeps = {
   clock:['layout', 'hours', 'seconds', 'date', 'label', 'every'], goal:['follow', 'sub', 'custom'],
   alert:['text', 'follow', 'sub', 'support', 'raid', 'reward', 'sound', 'volume'],
   latest:['layout', 'follow', 'sub', 'support', 'raid'], viewers:['each'],
-  links:['layout', 'seconds', 'rest', 'list'], camera:['shape', 'name', 'line'], emotes:['when', 'size', 'limit']
+  links:['layout', 'seconds', 'rest', 'list'], camera:['shape', 'name', 'line'], emotes:['when', 'size', 'limit'], speech:['layout', 'text']
 };
 const plain = v => v && typeof v === 'object' && !Array.isArray(v);
 const over = (a, b) => plain(a) && plain(b) ? Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, k in b ? over(a[k], b[k]) : a[k]])) : b;

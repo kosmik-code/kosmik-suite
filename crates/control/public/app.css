@@ -145,6 +145,19 @@ button.icon.active { background:var(--raised); color:var(--text); }
 /* overlays and setup */
 .page { width:min(1180px, 100%); margin:0 auto; padding:18px 16px 60px; display:grid; gap:16px; align-content:start; }
 #setup { width:min(700px, 100%); }
+#speech { width:min(820px, 100%); }
+#speech .card { display:grid; gap:12px; align-content:start; }
+#speech .card > :is(h2, h3, p) { margin:0; }
+#speech .card > button { justify-self:start; margin:0; }
+#speech [hidden] { display:none !important; }
+#speech .form { grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); }
+#speech .link-rows .row > :first-child { flex:0 1 220px; }
+#speech .link-rows select { flex:1 1 0; }
+#speech .tone-warn { color:var(--warn); }
+.say-state { overflow-wrap:anywhere; font-weight:600; }
+.say-events { display:grid; gap:7px; }
+.say-event { display:grid; grid-template-columns:170px minmax(0, 1fr); gap:8px; align-items:center; }
+@media (max-width:560px) { .say-event { grid-template-columns:minmax(0, 1fr); } }
 .form { display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px 14px; align-items:start; }
 .form:empty { display:none; }
 .form .seg, .form .check { grid-column:1/-1; }

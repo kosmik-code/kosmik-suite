@@ -107,7 +107,7 @@ body { font-variant-numeric:lining-nums; color:var(--text); text-shadow:var(--ha
 /* Capitals in the middle of their line, whatever the font (overlay.mjs measures it). Rows that mix sizes share a
    baseline and move together, by the size of their biggest text: --em. */
 :is(.kicker, .headline, .second, .left, .title-text, .digits, .poll-card h1, .option b, .option .percent, .count b, .words > .title, .goal-name, .goal-row b, .goal-row small, .total b, .num, .link bdi, .plate-name), body:not(.chat) .name { translate:0 calc(var(--low-l) * -1 * var(--em, 1em)); }
-:is(.topic-text, .date, .option .text, .poll-card footer, .artist, .what, .person bdi, .person small, .plate-line), .screen .line, body:not(.chat) .body { translate:0 calc(var(--low-f) * -1 * var(--em, 1em)); }
+:is(.topic-text, .said, .date, .option .text, .poll-card footer, .artist, .what, .person bdi, .person small, .plate-line), .screen .line, body:not(.chat) .body { translate:0 calc(var(--low-f) * -1 * var(--em, 1em)); }
 .chat .what { translate:none; }
 .enter { animation:enter var(--speed, .28s) var(--ease) both; }
 .leave { animation:leave .18s ease-in both; }
@@ -231,7 +231,7 @@ body { font-variant-numeric:lining-nums; color:var(--text); text-shadow:var(--ha
 .poll-card footer { font-size:25px; line-height:32px; color:var(--muted); font-variant-numeric:lining-nums tabular-nums; }
 
 /* small panels */
-:is(.song, .topic, .timer, .title, .uptime, .clock, .counter, .alert, .goal, .latest, .viewers, .links) #stage { padding:12px; align-items:flex-end; justify-content:var(--side); }
+:is(.song, .topic, .timer, .title, .uptime, .clock, .counter, .alert, .goal, .latest, .viewers, .links, .speech) #stage { padding:12px; align-items:flex-end; justify-content:var(--side); }
 .topic .panel, .title .panel, .timer .panel, .uptime .panel { max-width:100%; padding:15px 24px 12px; }
 body:not(.screen):not(.credits) .kicker { font-size:21px; line-height:26px; margin-bottom:3px; }
 [data-look=print] .kicker { letter-spacing:.02em; text-transform:none; font-style:italic; }
@@ -328,6 +328,22 @@ body:not(.screen):not(.credits) .kicker { font-size:21px; line-height:26px; marg
 .alert-card .name { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .alert-card .what { text-wrap:balance; font-size:27px; line-height:31px; font-weight:600; color:var(--accent); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .alert-card .body { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; margin-top:2px; font-size:26px; line-height:31px; }
+
+/* reading aloud */
+.speech-card { width:min(100%, 616px); padding:16px 22px 18px; }
+.speech .panel header { display:flex; align-items:center; gap:10px; min-width:0; font:600 24px/30px var(--label); }
+.speech .panel header .mark { font-size:22px; }
+.speech .name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.said { --em:28px; margin-top:6px; font-size:28px; line-height:36px; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; overflow:hidden; overflow-wrap:anywhere; }
+.speech-bar { display:flex; align-items:center; gap:20px; max-width:100%; padding:14px 22px; }
+.speech-bar header { flex:0 0 auto; max-width:45%; }
+.speech-bar .said { margin:0; -webkit-line-clamp:1; word-break:break-all; }
+.waves { display:flex; align-items:center; gap:3px; height:20px; margin-left:auto; flex:none; }
+.speech-bar .waves { margin-left:4px; }
+.waves i { width:4px; height:100%; border-radius:2px; background:var(--accent); transform-origin:center; animation:waves .9s ease-in-out infinite alternate; }
+.waves i:nth-child(2) { animation-delay:-.35s; } .waves i:nth-child(3) { animation-delay:-.7s; }
+[data-motion=off] .waves i { animation:none; transform:scaleY(.6); }
+@keyframes waves { from { transform:scaleY(.25); } to { transform:scaleY(1); } }
 
 /* goals */
 .goals { width:min(100%, 516px); padding:14px 22px 18px; display:grid; gap:14px; }

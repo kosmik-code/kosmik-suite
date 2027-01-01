@@ -25,6 +25,8 @@ pub struct App {
     pub obs: Arc<crate::ObsLink>,
     /// One change in OBS at a time: two quick clicks must not add a source twice.
     pub obs_turn: Arc<tokio::sync::Mutex<()>>,
+    /// Where Speaker.bot keeps its settings, when it is on this PC.
+    pub speakerbot: crate::Finder,
 }
 
 /// Only pages served from here may connect or change anything. A website open in the browser can reach
@@ -89,13 +91,20 @@ async fn page(State(app): State<App>, req: Request) -> Response {
 
 async fn socket(State(app): State<App>, req: axum::http::Uri, upgrade: WebSocketUpgrade) -> Response {
     let alerts = req.query() == Some("show=alert");
+    let speech = req.query() == Some("show=speech");
     upgrade.max_message_size(1024).on_upgrade(move |ws| async move {
         if alerts {
             app.hub.alert_page(1);
         }
+        if speech {
+            app.hub.speech_page(1);
+        }
         serve(app.hub.clone(), ws).await;
         if alerts {
             app.hub.alert_page(-1);
+        }
+        if speech {
+            app.hub.speech_page(-1);
         }
     })
 }
@@ -139,6 +148,18 @@ fn fonts() -> Vec<String> {
     names
 }
 
+/// The voices there are to choose from, and where sound can come out.
+async fn voices(hub: &Hub) -> Value {
+    let server = hub.speech_settings()["server"].as_str().unwrap_or("").to_string();
+    let (pc, found, devices) = tokio::join!(
+        crate::voices::on_pc(),
+        async { if server.is_empty() { Ok(vec![]) } else { crate::voices::on_server(&server).await } },
+        tokio::task::spawn_blocking(crate::voices::devices)
+    );
+    let error = found.as_ref().err().cloned();
+    json!({ "pc": pc, "server": found.unwrap_or_default(), "error": error, "devices": devices.unwrap_or_default() })
+}
+
 pub fn router(app: App) -> Router {
     type S = State<App>;
     Router::new()
@@ -151,6 +172,22 @@ pub fn router(app: App) -> Router {
                 Some((mime, bytes)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
                 None => StatusCode::NOT_FOUND.into_response(),
             }
+        }))
+        .route("/api/speech", get(|State(a): S| async move { Json(voices(&a.hub).await) }).post(|State(a): S, Json(b): Json<Value>| async move {
+            answer(if text(&b, "do") == "import" { crate::compat::import(&a.hub, (a.speakerbot)().as_deref()).await } else { a.hub.speech(&b) })
+        }))
+        .route("/api/speech/{id}", get(|State(a): S, Path(id): Path<String>| async move {
+            let Some(clip) = a.hub.clip(&id) else { return StatusCode::NOT_FOUND.into_response() };
+            // Sent as it is made.
+            let body = futures_util::stream::unfold((clip, 0usize, false), |(clip, at, over)| async move {
+                if over {
+                    return None;
+                }
+                let (bytes, end) = clip.until(|c| { let (b, end) = c.read(at); (end || !b.is_empty()).then_some((b, end)) }).await;
+                let at = at + bytes.len();
+                Some((Ok::<_, std::convert::Infallible>(Bytes::from(bytes)), (clip, at, end)))
+            });
+            ([(header::CONTENT_TYPE, "application/octet-stream")], axum::body::Body::from_stream(body)).into_response()
         }))
         .route("/api/settings", put(|State(a): S, Json(b): Json<Value>| async move {
             // Pages don't write the moments list themselves except to delete from it.

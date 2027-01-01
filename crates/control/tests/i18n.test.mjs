@@ -20,7 +20,7 @@ test('every text a page asks for exists', () => {
 });
 
 test('every error the program can send has a text', () => {
-  const rust = ['bot', 'hub', 'obs', 'server'].map(f => readFileSync(new URL('../src/' + f + '.rs', import.meta.url), 'utf8')).join('\n');
+  const rust = ['bot', 'compat', 'hub', 'obs', 'server'].map(f => readFileSync(new URL('../src/' + f + '.rs', import.meta.url), 'utf8')).join('\n');
   const codes = [...rust.matchAll(/(?:\(\d{3}, |error\()"([a-z_]+)"\)|Some\("([a-z]+_action)"\)/g)].map(m => m[1] || m[2]);
   assert.ok(codes.length > 8);
   assert.deepEqual([...new Set(codes)].filter(c => !('why.' + c in dictionaries.en)), []);

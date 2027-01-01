@@ -38,7 +38,7 @@ export function connect({ change = () => {}, item = () => {}, remove = () => {},
 export async function post(path, body = {}, method = 'POST') {
   try {
     const response = await fetch('/api/' + path, {
-      method, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body)
+      method, ...(method !== 'GET' && { headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) })
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok && !result.error) result.error = 'failed';

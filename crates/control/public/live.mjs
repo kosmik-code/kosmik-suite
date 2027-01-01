@@ -56,17 +56,20 @@ export function mountLive(state, go, panes, obs) {
       row.append(b);
       return b;
     };
+    const aloud = () => { if (state.settings.speech.on) add('act.read', () => tried(post('speech', { do:'read', key:m.key }))); };
     if (m.kind === 'event') {
       add(m.done ? 'act.undone' : 'act.thanked', () => tried(post('done', { key:m.key, done:!m.done })));
       if (m.type === 'raid' && m.source === 'Twitch' && m.login) add('act.shoutout', () => shoutout(m));
       if (m.text) add('act.show', () => feature(m));
       if (state.live.alertPages) add('act.alert', async () => report(await post('alert', { do:'again', key:m.key }), t('done.alert')));
+      aloud();
       return row;
     }
     if (m.removed) return row;
     add('act.reply', () => startReply(m), 'primary');
     add('act.show', () => feature(m));
     add(m.done ? 'act.undone' : 'act.done', () => tried(post('done', { key:m.key, done:!m.done })));
+    aloud();
     if (m.source === 'YouTube') add('act.hide', () => moderate(m, 'hide'));
     else add('act.delete', () => moderate(m, 'delete'));
     if (!m.own) {
@@ -368,6 +371,8 @@ export function mountLive(state, go, panes, obs) {
     const r = await post('credits', { show:!state.live.credits });
     if (r.error) toast(why(r.error), 'warn');
   };
+  byId('muteSpeech').onclick = () => tried(post('speech', { do:'mute' }));
+  byId('skipSpeech').onclick = () => tried(post('speech', { do:'skip' }));
   byId('moment').onclick = async () => {
     // Twitch and OBS can take a while: the next moment doesn't wait for them, a double click does.
     byId('moment').disabled = true;
@@ -520,6 +525,9 @@ export function mountLive(state, go, panes, obs) {
     if (state.live.alertPages && (alert || alertsPaused)) add('alert' + alert?.shownAt + more + alertsPaused, [alertsPaused ? t('ban.alerts.paused') : t('ban.alert', { name:alert.item.author || t('someone') }), more && t('ban.alerts.more', { n:more })].filter(Boolean).join(' · '), alertsPaused ? 'warn' : 'live', [
       ...(alert ? [[t('ban.skip'), () => tried(post('alert', { do:'skip' }))]] : []), ...(alertsPaused ? [[t('ban.resume'), () => tried(post('alert', { do:'pause', on:false })), true]] : []),
       ...(more ? [[t('ban.empty'), () => tried(post('alert', { do:'empty' }))]] : [])]);
+    const { speech } = state.live;
+    if (speech.paused) add('speech', t('sp.st.paused') + (speech.waiting ? ' · ' + t('ban.alerts.more', { n:speech.waiting }) : ''), 'warn', [[t('ban.resume'), () => tried(post('speech', { do:'pause', on:false })), true]]);
+    else if (speech.error && state.settings.speech.on) add('speech' + speech.error, t('sp.trouble', { why:speech.error }), 'warn', [[t('tab.speech'), () => go('speech')]]);
     const poll = state.live.poll;
     if (poll?.options) {
       const tallies = poll.options.map((o, i) => (i + 1) + ' ' + o.text + ' (' + o.votes + ')').join(' · ');
@@ -558,6 +566,11 @@ export function mountLive(state, go, panes, obs) {
     }
     byId('hideChat').textContent = t(state.live.chatHidden ? 'tool.show' : 'tool.hide');
     byId('hideChat').classList.toggle('danger', state.live.chatHidden);
+    const { speech } = state.live;
+    for (const id of ['muteSpeech', 'skipSpeech']) byId(id).hidden = !state.settings.speech.on;
+    byId('muteSpeech').textContent = t(speech.muted ? 'tool.speech.on' : 'tool.speech.off');
+    byId('muteSpeech').classList.toggle('danger', speech.muted);
+    byId('skipSpeech').disabled = !speech.now && !speech.making;
     byId('pauseAlerts').hidden = !state.live.alertPages && !state.live.alertsPaused;
     byId('pauseAlerts').textContent = t(state.live.alertsPaused ? 'tool.alerts.on' : 'tool.alerts.off');
     byId('pauseAlerts').classList.toggle('danger', state.live.alertsPaused);

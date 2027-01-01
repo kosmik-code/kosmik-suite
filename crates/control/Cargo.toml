@@ -21,8 +21,9 @@ sha2.workspace = true
 base64.workspace = true
 uuid.workspace = true
 fontdb = "0.24"
-windows = { version = "0.62", features = ["Foundation_Collections", "Media_Control", "Storage_Streams"] }
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "0.62", features = ["Foundation_Collections", "Media_Control", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio", "Win32_Media_Speech", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_UI_Shell"] }
+cpal = "0.18"
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -16,7 +16,7 @@
   <h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>Kosmik<span>Control</span></h1>
   <nav class="tabs" aria-label="Kosmik Control">
     <a href="#live" data-t="tab.live"></a><a href="#info" data-t="tab.info"></a>
-    <a href="#overlays" class="wide" data-t="tab.overlays"></a><a href="#setup" class="wide" data-t="tab.setup"></a>
+    <a href="#overlays" class="wide" data-t="tab.overlays"></a><a href="#speech" class="wide" data-t="tab.speech"></a><a href="#setup" class="wide" data-t="tab.setup"></a>
   </nav>
   <div id="views" role="group" data-t-attr="aria-label:pane.show"></div>
   <details class="k-menu">
@@ -40,6 +40,8 @@
       <button id="moment" data-t="tool.moment"></button>
       <button id="hideChat"></button>
       <button id="pauseAlerts" hidden></button>
+      <button id="muteSpeech" hidden></button>
+      <button id="skipSpeech" data-t="tool.speech.skip" hidden></button>
       <button class="tab" data-panel="poll" data-t="tool.poll"></button>
       <button class="tab" data-panel="timer" data-t="tool.clock"></button>
       <button class="tab" id="more" data-t="tool.more"></button>
@@ -166,6 +168,7 @@
 </main>
 </div>
 <main id="overlays" class="page" hidden></main>
+<main id="speech" class="page" hidden></main>
 <main id="setup" class="page" hidden></main>
 <div id="toast" class="toast" role="status" hidden></div>
 </body>

@@ -145,6 +145,7 @@ fn place(key: &str, size: [u64; 2], canvas: (f64, f64)) -> Value {
         "links" => (0.0, 0.88),
         "camera" => (1.0, 0.75),
         "emotes" => (0.0, 1.0),
+        "speech" => (0.5, 0.9),
         _ => (0.5, 0.5),
     };
     let (w, h) = (size[0] as f64, size[1] as f64);
@@ -222,6 +223,23 @@ pub async fn seen(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, 
         Some(place) => json!({ "state": "hidden", "scene": place }),
         None => json!({ "state": "missing", "scene": scene }),
     })
+}
+
+/// Whether the source that speaks is in the scene on stream right now. With OBS closed or slow, no.
+pub async fn heard(obs: &Arc<ObsLink>, port: u16) -> bool {
+    if !obs.client.connected() {
+        return false;
+    }
+    let look = async {
+        let s = Session(obs.clone());
+        for x in s.ours(port).await.unwrap_or_default().iter().filter(|x| x.key.split('-').next() == Some("speech")) {
+            if s.call("GetSourceActive", json!({ "sourceName": x.name })).await.is_ok_and(|r| r["videoActive"] == true) {
+                return true;
+            }
+        }
+        false
+    };
+    tokio::time::timeout(Duration::from_secs(2), look).await.unwrap_or(false)
 }
 
 /// Saves the replay when OBS is keeping one. It is never turned on from here. What happened, and the file.
@@ -316,10 +334,18 @@ pub async fn add(obs: &Arc<ObsLink>, port: u16, body: &Value) -> Result<Value, F
             Some(found) => found,
             None => {
                 let name = (1..).map(|n| if n == 1 { label.clone() } else { format!("{label} ({n})") }).find(|n| !taken.contains(n)).unwrap_or(label);
+                let talks = key.split('-').next() == Some("speech");
+                let mut settings = json!({ "url": format!("http://127.0.0.1:{port}/overlay/{key}"), "width": size[0], "height": size[1] });
+                if talks {
+                    settings["reroute_audio"] = json!(true);
+                }
                 let item = s.call("CreateInput", json!({
-                    "sceneName": scene, "inputName": name, "inputKind": "browser_source", "sceneItemEnabled": false,
-                    "inputSettings": { "url": format!("http://127.0.0.1:{port}/overlay/{key}"), "width": size[0], "height": size[1] }
+                    "sceneName": scene, "inputName": name, "inputKind": "browser_source", "sceneItemEnabled": false, "inputSettings": settings
                 })).await?;
+                // So the streamer hears it too. Without this only the viewers would.
+                if talks {
+                    s.call("SetInputAudioMonitorType", json!({ "inputName": name, "monitorType": "OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT" })).await?;
+                }
                 taken.push(name.clone());
                 sources.push(Source { name: name.clone(), key: key.into(), size });
                 (name, size, item)

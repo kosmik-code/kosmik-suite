@@ -6,19 +6,19 @@ use std::path::{Path, PathBuf};
 
 pub const PLATFORMS: [&str; 3] = ["Twitch", "Kick", "YouTube"];
 pub const SCREENS: [&str; 3] = ["starting", "brb", "ending"];
-pub const OVERLAYS: [&str; 19] = [
+pub const OVERLAYS: [&str; 20] = [
     "chat", "featured", "poll", "song", "topic", "timer", "title", "uptime", "counter", "screen", "credits",
-    "alert", "goal", "latest", "viewers", "links", "camera", "emotes", "clock",
+    "alert", "goal", "latest", "viewers", "links", "camera", "emotes", "clock", "speech",
 ];
 /// What a copy of an overlay has for itself. The rest (your topic, counters, goal numbers) is one for all.
-const OWN: [(&str, &[&str]); 18] = [
+const OWN: [(&str, &[&str]); 19] = [
     ("chat", &["platform", "style", "size", "limit", "fade", "delay", "commands", "events", "ignore"]),
     ("featured", &["layout"]), ("poll", &["layout"]), ("counter", &["layout"]), ("screen", &["layout"]), ("credits", &["layout"]),
     ("song", &["layout", "progress", "tint", "paused", "seconds", "scroll"]), ("timer", &["es", "en"]), ("title", &["seconds"]), ("uptime", &["label"]),
     ("clock", &["layout", "hours", "seconds", "date", "label", "every"]), ("goal", &["follow", "sub", "custom"]),
     ("alert", &["text", "follow", "sub", "support", "raid", "reward", "sound", "volume"]),
     ("latest", &["layout", "follow", "sub", "support", "raid"]), ("viewers", &["each"]),
-    ("links", &["layout", "seconds", "rest", "list"]), ("camera", &["shape", "name", "line"]), ("emotes", &["when", "size", "limit"]),
+    ("links", &["layout", "seconds", "rest", "list"]), ("camera", &["shape", "name", "line"]), ("emotes", &["when", "size", "limit"]), ("speech", &["layout", "text"]),
 ];
 /// The pieces overlays are made of. Each one can have its own letters and colour.
 const PARTS: [&str; 11] = ["name", "body", "label", "title", "number", "second", "event", "icon", "badge", "art", "bar"];
@@ -170,6 +170,7 @@ fn content(o: &Value) -> Value {
             "name": text(&o["camera"]["name"], 40, ""), "line": text(&o["camera"]["line"], 60, "")
         },
         "emotes": { "when": choice(&o["emotes"]["when"], &["all", "combo"]), "size": number(&o["emotes"]["size"], 32, 200, 80), "limit": number(&o["emotes"]["limit"], 3, 60, 24) },
+        "speech": { "layout": choice(&o["speech"]["layout"], &["card", "bar", "hidden"]), "text": flag(&o["speech"]["text"], true) },
         "chat": {
             "platform": choice(&o["chat"]["platform"], &["", "Twitch", "Kick", "YouTube"]),
             "style": choice(&o["chat"]["style"], &["cards", "plain", "rows"]),
@@ -193,6 +194,50 @@ fn copy(id: &str, c: &Value, base: &Value) -> Option<Value> {
         set.insert((*k).into(), if kind == "goal" { json!({ "show": mine[k]["show"] }) } else { mine[k].clone() });
     }
     Some(json!({ "name": text(&c["name"], 40, kind), "set": set }))
+}
+
+/// A list of short texts without empty ones.
+fn texts(v: &Value, most: usize, max: usize) -> Value {
+    json!(v.as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| text(&json!(s.trim()), max, "")).filter(|s| s != "").take(most).collect::<Vec<_>>())
+}
+/// "server:Name" or "pc:Name". Anything else is nobody's voice.
+fn voice(v: &Value) -> Value {
+    let known = v.as_str().is_some_and(|s| ["server:", "pc:"].iter().any(|k| s.starts_with(k)));
+    if known { text(v, 120, "") } else { json!("") }
+}
+/// Reading aloud: what is read, how, and with which voices.
+fn speech(v: &Value) -> Value {
+    let pairs = |list: &Value, a: &str, b: &str, second: &dyn Fn(&Value) -> Value| -> Vec<Value> {
+        list.as_array().into_iter().flatten().take(200).filter_map(|i| {
+            let first = text(&json!(i[a].as_str()?.trim().trim_start_matches('@')), 60, "");
+            (first != "").then(|| json!({ a: first, b: second(&i[b]) }))
+        }).collect()
+    };
+    let server = v["server"].as_str().unwrap_or("").trim().trim_end_matches('/');
+    let server = server.strip_suffix("/v1").unwrap_or(server);
+    let mut events = json!({ "on": flag(&v["events"]["on"], true), "voice": voice(&v["events"]["voice"]) });
+    for (kind, _, _) in crate::speech::EVENTS {
+        let e = &v["events"][kind];
+        events[kind] = json!({ "on": flag(&e["on"], kind != "reward"), "text": text(&e["text"], 200, "") });
+    }
+    let platforms: Map<String, Value> = PLATFORMS.iter().map(|p| (p.to_string(), flag(&v["platforms"][p], true))).collect();
+    let rolls: Map<String, Value> = v["rolls"].as_object().into_iter().flatten().filter(|(k, n)| k.len() <= 120 && n.is_u64()).take(1000).map(|(k, n)| (k.clone(), n.clone())).collect();
+    json!({
+        "on": flag(&v["on"], false), "when": choice(&v["when"], &["obs", "live", "always"]), "lang": choice(&v["lang"], &["", "es", "en"]),
+        "platforms": platforms, "chat": choice(&v["chat"], &["all", "command", "off"]), "command": text(&json!(v["command"].as_str().unwrap_or("!say").split_whitespace().next().unwrap_or("!say")), 30, "!say"),
+        "who": choice(&v["who"], &["all", "subs", "mods"]), "own": flag(&v["own"], true), "names": choice(&v["names"], &["never", "change", "always"]),
+        "words": number(&v["words"], 1, 300, 100), "emotes": flag(&v["emotes"], false),
+        "skip": if v["skip"].is_array() { texts(&v["skip"], 20, 10) } else { json!(["!"]) },
+        "mute": people(&v["mute"]), "block": texts(&v["block"], 500, 60), "swap": pairs(&v["swap"], "from", "to", &|t| text(t, 120, "")),
+        "voice": voice(&v["voice"]), "backup": voice(&v["backup"]), "rush": number(&v["rush"], 0, 20, 4), "limit": number(&v["limit"], 1, 60, 15), "old": number(&v["old"], 10, 900, 120),
+        "volume": number(&v["volume"], 0, 100, 85), "speed": number(&v["speed"], 50, 200, 100),
+        "place": choice(&v["place"], &["obs", "pc"]), "device": text(&v["device"], 200, ""),
+        "server": if server.starts_with("http://") || server.starts_with("https://") { text(&json!(server), 200, "") } else { json!("") },
+        "each": flag(&v["each"], false), "pool": v["pool"].as_array().into_iter().flatten().take(60).map(voice).filter(|p| p != "").collect::<Vec<_>>(),
+        "reroll": text(&v["reroll"], 80, ""), "viewers": pairs(&v["viewers"], "name", "voice", &voice), "rolls": rolls,
+        "events": events, "aliases": pairs(&v["aliases"], "name", "voice", &voice),
+        "compat": { "on": flag(&v["compat"]["on"], true), "port": number(&v["compat"]["port"], 1024, 65535, 7680) }
+    })
 }
 
 pub fn clean(v: &Value) -> Value {
@@ -282,6 +327,7 @@ pub fn clean(v: &Value) -> Value {
         "replay": flag(&v["replay"], true),
         // Extra stream outputs seen in OBS (a vertical one, another platform): missed when they don't start.
         "outputs": v["outputs"].as_array().into_iter().flatten().filter(|o| o.as_str().is_some_and(|o| !o.is_empty())).take(12).map(|o| text(o, 120, "")).collect::<Vec<_>>(),
+        "speech": speech(&v["speech"]),
         "latest": latest,
         "overlays": overlays,
         "moments": moments.into_iter().skip(skip).collect::<Vec<_>>()

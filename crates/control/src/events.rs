@@ -98,6 +98,8 @@ fn chat(source: &str, data: &Value, now: i64) -> Option<Value> {
         "color": pick(&json!({ "u": user, "m": m }), &["u.color", "u.chatColor", "m.color"]),
         "mod": yes(user, &["isModerator", "isMod"]) || role == "3" || role == "moderator",
         "owner": yes(user, &["isBroadcaster", "isOwner"]) || role == "4" || role == "broadcaster",
+        "sub": yes(user, &["isSubscribed", "subscribed", "isSubscriber", "isSponsor", "isMember"]) || user["badges"].as_array().into_iter().flatten()
+            .any(|b| b["name"].as_str().or(b["type"].as_str()).is_some_and(|n| ["subscriber", "founder", "vip", "og"].contains(&n.to_lowercase().as_str()))),
         "first": yes(data, &["meta.firstMessage", "message.firstMessage", "firstMessage"]),
         "highlight": yes(data, &["meta.isHighlighted", "message.isHighlighted", "isHighlighted"]),
         "test": yes(data, &["isTest", "message.isTest"])

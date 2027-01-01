@@ -2,13 +2,16 @@
 //! local web server. The suite starts it with `start`.
 
 pub mod bot;
+pub mod compat;
 pub mod events;
 pub mod hub;
 pub mod media;
 pub mod obs;
 pub mod secrets;
 pub mod server;
+pub mod speech;
 pub mod store;
+pub mod voices;
 
 pub(crate) use kosmik_core::log;
 pub use kosmik_core::{hotkeys, link::ObsLink};
@@ -24,13 +27,16 @@ pub const ACTION_CODE: &str = include_str!("../streamerbot/Control.cs");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_PORT: u16 = 7450;
 /// What the global hotkeys can do. No key out of the box: a new one could clash with a game's.
-pub static HOTKEYS: [hotkeys::Action; 1] = [hotkeys::Action { id: "moment", default: "" }];
+pub static HOTKEYS: [hotkeys::Action; 3] = [hotkeys::Action { id: "moment", default: "" }, hotkeys::Action { id: "speech_skip", default: "" }, hotkeys::Action { id: "speech_mute", default: "" }];
 /// Changes with every start. An open page or OBS source reloads itself when it sees a new one.
 pub static BUILD: LazyLock<String> = LazyLock::new(|| format!("{VERSION}-{}", now()));
 
 pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
+
+/// Looks for a folder when it is asked.
+pub type Finder = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 
 pub struct Options {
     pub port: u16,
@@ -43,6 +49,8 @@ pub struct Options {
     pub obs: Arc<ObsLink>,
     /// Name of the Streamer.bot password in Windows Credential Manager.
     pub credential: String,
+    /// Where Speaker.bot is, to bring its settings over.
+    pub speakerbot: Finder,
 }
 
 pub struct App {
@@ -99,6 +107,8 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
     tokio::spawn(bot::run(hub.clone(), commands));
     tokio::spawn(obs::watch(hub.clone(), opts.obs.clone()));
     tokio::spawn(follow_layouts(hub.clone(), opts.layouts_url));
+    tokio::spawn(speech::run(hub.clone(), opts.obs.clone(), port));
+    tokio::spawn(compat::run(hub.clone()));
     media::follow(&hub);
     let ticking = hub.clone();
     tokio::spawn(async move {
@@ -109,7 +119,7 @@ pub async fn start(opts: Options) -> Result<App, StartError> {
             ticking.tick(&mut votes);
         }
     });
-    let app = server::App { hub: hub.clone(), port, public_dir: opts.public_dir, obs: opts.obs, obs_turn: Default::default() };
+    let app = server::App { hub: hub.clone(), port, public_dir: opts.public_dir, obs: opts.obs, obs_turn: Default::default(), speakerbot: opts.speakerbot };
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, server::router(app)).await {
             log::line(format!("server stopped: {e}"));

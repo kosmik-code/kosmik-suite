@@ -219,34 +219,50 @@ struct Feed {
     clip: Arc<Clip>,
     have: VecDeque<f32>,
     at: usize,
-    /// Position between two samples, and how far each output frame moves.
+    /// Position in `have`, and how far each output frame moves.
     pos: f64,
     step: f64,
     volume: f32,
 }
+/// Samples looked at on each side to work out the ones in between. Fewer makes a voice dull and gritty.
+const SIDE: usize = 12;
 impl Feed {
     fn new(clip: Arc<Clip>, rate: u32, volume: f32) -> Feed {
         Feed { clip, have: VecDeque::new(), at: 0, pos: 0.0, step: RATE as f64 / rate as f64, volume }
     }
     /// One value for every channel. Silence while more is on its way, None after the end.
     fn next(&mut self) -> Option<f32> {
-        if self.have.len() < 2 + self.pos as usize {
+        let i = self.pos as usize;
+        if self.have.len() <= i + SIDE {
             let (bytes, end) = self.clip.read(self.at);
             self.at += bytes.len();
             self.have.extend(bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0));
-            if self.have.len() < 2 + self.pos as usize {
+            if self.have.len() <= if end { i } else { i + SIDE } {
                 return if end { None } else { Some(0.0) };
             }
         }
-        let i = self.pos as usize;
-        let part = (self.pos - i as f64) as f32;
-        let v = self.have[i] * (1.0 - part) + self.have[i + 1] * part;
+        let v = self.between();
         self.pos += self.step;
-        if self.pos >= 1.0 {
-            self.have.drain(..self.pos as usize);
-            self.pos = self.pos.fract();
-        }
+        // What was just heard stays a little: it is needed for the next ones.
+        let old = (self.pos as usize).saturating_sub(SIDE).min(self.have.len());
+        self.have.drain(..old);
+        self.pos -= old as f64;
         Some(v * self.volume)
+    }
+    /// The value at `pos`, from the samples around it (a windowed sinc).
+    fn between(&self) -> f32 {
+        let i = self.pos as isize;
+        let (part, last, wide) = (self.pos.fract(), self.have.len() as isize - 1, (1.0 / self.step).min(1.0));
+        let (mut sum, mut all) = (0.0, 0.0);
+        for k in 1 - SIDE as isize..=SIDE as isize {
+            let d = k as f64 - part;
+            let x = std::f64::consts::PI * d;
+            let sinc = if d.abs() < 1e-9 { wide } else { (x * wide).sin() / x };
+            let weight = sinc * (0.5 + 0.5 * (x / (SIDE as f64 + 1.0)).cos());
+            sum += weight * self.have[(i + k).clamp(0, last) as usize] as f64;
+            all += weight;
+        }
+        (sum / all) as f32
     }
 }
 
@@ -279,8 +295,15 @@ pub fn play(clip: &Arc<Clip>, device: &str, volume: i64) -> Result<(), String> {
             let _ = broke.send(Some(e.to_string()));
         }
     };
+    // Some outputs swallow the first moment after they wake up.
+    let mut quiet = config.sample_rate() as usize * 3 / 20;
     let mut fill = move |frames: usize, put: &mut dyn FnMut(usize, f32)| {
         for i in 0..frames {
+            if quiet > 0 {
+                quiet -= 1;
+                put(i, 0.0);
+                continue;
+            }
             put(i, match feed.next() {
                 Some(v) => v,
                 None => { let _ = end.send(None); 0.0 }
@@ -299,7 +322,7 @@ pub fn play(clip: &Arc<Clip>, device: &str, volume: i64) -> Result<(), String> {
         match ended.recv_timeout(Duration::from_millis(50)) {
             Ok(Some(e)) => return Err(e),
             // The last piece is still on its way to the speakers.
-            Ok(None) => { std::thread::sleep(Duration::from_millis(120)); return Ok(()) }
+            Ok(None) => { std::thread::sleep(Duration::from_millis(300)); return Ok(()) }
             Err(_) if clip.cancelled() => return Ok(()),
             Err(_) => {}
         }
@@ -453,15 +476,26 @@ mod tests {
     }
 
     #[test]
+    fn a_high_sound_stays_clean_at_another_rate() {
+        let tone = |i: usize, rate: f64| (i as f64 * std::f64::consts::TAU * 7000.0 / rate).sin();
+        let c = clip(&(0..4800).map(|i| (tone(i, 24_000.0) * 16384.0) as i16).collect::<Vec<_>>());
+        c.finish(Ok(()));
+        let mut f = Feed::new(c, 48_000, 1.0);
+        let out: Vec<f32> = std::iter::from_fn(|| f.next()).collect();
+        let off = (200..9000).map(|i| (out[i] as f64 - tone(i, 48_000.0) * 0.5).abs()).fold(0.0, f64::max);
+        assert!(off < 0.005, "{off}");
+    }
+
+    #[test]
     fn a_gap_is_silence_and_only_the_end_ends_it() {
-        let c = clip(&[1000; 10]);
+        let c = clip(&[1000; 30]);
         let mut f = Feed::new(c.clone(), RATE, 1.0);
-        let first: Vec<f32> = (0..20).map(|_| f.next().unwrap()).collect();
-        assert!(first[5] > 0.0 && first[15] == 0.0);
-        c.push(&2000i16.to_le_bytes().repeat(5));
+        let first: Vec<f32> = (0..40).map(|_| f.next().unwrap()).collect();
+        assert!(first[5] > 0.0 && first[35] == 0.0);
+        c.push(&2000i16.to_le_bytes().repeat(20));
         assert!(f.next().unwrap() > 0.0, "goes on where it was");
         c.finish(Ok(()));
-        assert!((0..20).map(|_| f.next()).any(|v| v.is_none()));
+        assert!((0..60).map(|_| f.next()).any(|v| v.is_none()));
     }
 
     #[test]

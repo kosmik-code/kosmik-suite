@@ -635,14 +635,17 @@ function emotes() {
 
 // ---------- reading aloud ----------
 // Whoever asks first plays a line. Until OBS says whether this source is on stream, it lets others go ahead.
-let air = null, sound, speaking = '', silence = () => {};
+let air = null, sound, feed, speaking = '', silence = () => {};
 addEventListener('obsSourceActiveChanged', e => { air = e.detail?.active !== false; });
 function speech() {
   const now = state.live.speech.now, o = settings().speech, mine = !!settings().own[id];
   if (!params.has('preview')) {
     const line = mine && now?.obs ? now.id : '';
     if (line !== speaking) { silence(); speaking = line; if (line) speakLine(line); }
-    if (sound) sound.gain.value = state.settings.speech.volume / 100;
+    const { on, place, volume } = state.settings.speech;
+    if (mine && on && place === 'obs') listen();
+    else if (sound?.context.state === 'running' && !line) sound.context.suspend();
+    if (sound) sound.gain.value = volume / 100;
   }
   const it = !mine || o.layout === 'hidden' ? null : now && now.kind !== 'asked' ? now : preview ? { id:'s', source:'Twitch', author:'alan_92', kind:'chat', text:'¿Cuándo jugamos de nuevo?' } : null;
   present(it ? it.id + o.layout + o.text : null, box => {
@@ -657,22 +660,39 @@ function speech() {
     if (o.text && !(state.live.chatHidden && !preview)) line(box, it.text, 'said');
   }, 'speech-' + o.layout);
 }
+// OBS stops listening to a source that goes quiet, and then loses the start of the next line while it wakes up.
+// This is far too low to be heard (-66 dB, and not even a tone), but it isn't silence.
+function listen() {
+  if (!sound) {
+    const c = new AudioContext({ sampleRate:24000 }), awake = new ConstantSourceNode(c, { offset:.0005 });
+    sound = c.createGain();
+    sound.connect(c.destination);
+    awake.connect(c.destination);
+    awake.start();
+    feed = c.audioWorklet.addModule('/voice-feed.js').then(() => {
+      const node = new AudioWorkletNode(c, 'voice-feed', { numberOfInputs:0, outputChannelCount:[1] });
+      node.connect(sound);
+      return node.port;
+    });
+  }
+  if (sound.context.state === 'suspended') sound.context.resume();
+  return feed;
+}
 async function speakLine(key) {
   if (air === false) return;
   if (air === null) await new Promise(r => setTimeout(r, 300));
   if (speaking !== key) return;
   const tell = what => fetch('/api/speech', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify({ do:what, id:key }) }).then(r => r.json()).catch(() => ({}));
   if (!(await tell('start')).play) return;
-  const stop = new AbortController(), parts = new Set();
-  let over = false, last = Promise.resolve();
-  silence = () => { over = true; stop.abort(); for (const p of parts) { p.onended = null; try { p.stop(); } catch { /* It had finished. */ } } silence = () => {}; };
+  const stop = new AbortController();
+  let port, over = false, ended = () => {};
+  silence = () => { over = true; stop.abort(); port?.postMessage('stop'); ended(); silence = () => {}; };
   if (speaking !== key) silence();
   try {
-    if (!sound) { const c = new AudioContext({ sampleRate:24000 }); sound = c.createGain(); sound.gain.value = state.settings.speech.volume / 100; sound.connect(c.destination); }
-    const c = sound.context;
-    if (c.state !== 'running') await Promise.race([c.resume(), new Promise(r => setTimeout(r, 1000))]);
+    port = await listen();
+    sound.gain.value = state.settings.speech.volume / 100;
     const reader = (await fetch('/api/speech/' + key, { signal:stop.signal })).body.getReader();
-    let at = 0, left = new Uint8Array();
+    let left = new Uint8Array();
     for (;;) {
       const { done, value } = await reader.read();
       if (over || done) break;
@@ -680,21 +700,12 @@ async function speakLine(key) {
       const all = new Uint8Array(left.length + value.length);
       all.set(left);
       all.set(value, left.length);
-      const n = all.length >> 1, view = new DataView(all.buffer);
+      const n = all.length >> 1, view = new DataView(all.buffer), samples = new Float32Array(n);
       left = all.slice(n * 2);
-      if (!n) continue;
-      const buffer = c.createBuffer(1, n, 24000), samples = buffer.getChannelData(0);
       for (let i = 0; i < n; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
-      const part = c.createBufferSource();
-      part.buffer = buffer;
-      part.connect(sound);
-      at = Math.max(at, c.currentTime + .06);
-      part.start(at);
-      at += buffer.duration;
-      parts.add(part);
-      last = new Promise(r => { part.onended = () => { parts.delete(part); r(); }; });
+      if (n) port.postMessage(samples, [samples.buffer]);
     }
-    if (!over) await last;
+    if (!over) await new Promise(r => { ended = r; port.onmessage = r; port.postMessage('end'); });
   } catch { /* Cut short, or this page can't make sound. */ }
   tell('played');
 }

@@ -249,7 +249,7 @@ fn announce(v: &Value) -> Value {
         "mention": choice(&v["mention"], &["none", "here", "everyone", "role"]),
         "role": v["role"].as_str().unwrap_or("").chars().filter(char::is_ascii_digit).take(25).collect::<String>(),
         "every": number(&v["every"], 1, 60, 5), "picture": flag(&v["picture"], true), "viewers": flag(&v["viewers"], true),
-        "end": choice(&v["end"], &["edit", "delete"]), "color": color(&v["color"]),
+        "end": choice(&v["end"], &["edit", "delete"]), "clip": flag(&v["clip"], true), "color": color(&v["color"]),
         "emoji": each("emoji", &|e| text(e, 80, "")), "platforms": each("platforms", &|p| flag(p, true))
     })
 }

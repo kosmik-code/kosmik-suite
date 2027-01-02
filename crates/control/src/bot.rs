@@ -16,12 +16,12 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Any enabled action whose name starts like this is ours ("Kosmik Control v1" from the first setup too).
 const ACTION: &str = "Kosmik Control";
-pub const ACTION_VERSION: i64 = 3;
-/// From this one on only extras are missing (the pictures of people on Twitch): nothing to insist on.
+pub const ACTION_VERSION: i64 = 4;
+/// From this one on only extras are missing (pictures of people on Twitch, clips): nothing to insist on.
 const GOOD_ENOUGH: i64 = 2;
 /// The version of the action that learned an operation. "hello" is how its version is found out.
 fn since(operation: &str) -> i64 {
-    match operation { "hello" => 0, "read" | "apply" => 1, "people" => 3, _ => 2 }
+    match operation { "hello" => 0, "read" | "apply" => 1, "people" => 3, "clip" => 4, _ => 2 }
 }
 
 pub enum Cmd {

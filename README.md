@@ -90,7 +90,7 @@ Have the chat and the follows, subs, raids and tips of all three platforms read 
 
 ### Discord announcement
 
-When you go live, **Stream → Discord** posts a card in your server with your title, game, viewers, a picture of the stream and a **Watch** button per platform. It keeps the card up to date, and when you finish it says how it went or deletes it.
+When you go live, **Stream → Discord** posts a card in your server with your title, game, viewers, a picture of the stream and a **Watch** button per platform. It keeps the card up to date, and when you finish it says how it went, with a random Twitch clip of the stream, or deletes it.
 
 1. In Discord, open the channel’s settings and go to **Integrations → Webhooks → New Webhook → Copy Webhook URL**. Anyone with that address can post in the channel, so keep it off stream.
 2. Paste it in **Stream → Discord** and connect it.
@@ -99,7 +99,9 @@ When you go live, **Stream → Discord** posts a card in your server with your t
 
 Private and unlisted YouTube streams are left out. The stream picture comes from OBS.
 
-Twitch profile pictures, your own picture and the covers of newer games need the latest code in Streamer.bot. If **Stream → Setup** says there is a newer one, copy it again as in [step 3](#first-setup).
+Clips are only taken from Twitch. If the video is too big for your Discord server, the card shows a picture of the clip with a button to watch it.
+
+Clips, Twitch profile pictures, your own picture and the covers of newer games need the latest code in Streamer.bot. If **Stream → Setup** says there is a newer one, copy it again as in [step 3](#first-setup).
 
 ## Layouts
 

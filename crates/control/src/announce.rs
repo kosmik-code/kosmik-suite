@@ -23,6 +23,28 @@ const SAME: i64 = 15 * MINUTE;
 /// "Components V2", the kind of message this is made of.
 const COMPONENTS: u32 = 1 << 15;
 const PICTURE: &str = "stream.jpg";
+const VIDEO: &str = "clip.mp4";
+/// Servers with boosts take files this big. The others refuse them, and the clip goes as a picture.
+const BIGGEST: usize = 50 << 20;
+/// Discord moves a text that doesn't fit beside a picture under it, and leaves a hole. So lines are cut
+/// before that, in pixels: the card is 600 wide at most, and the picture 85 each way. That is four lines
+/// of its letters. A title that needs more of them gets all the width there is.
+const BESIDE: f64 = 340.0;
+const WIDEST: f64 = 440.0;
+const LINES: usize = 4;
+const LETTERS: f64 = 14.0;
+
+/// A file that goes with a message: its name and what is in it.
+type File<'a> = (&'a str, &'a [u8]);
+
+/// A clip of the stream, for when it ends.
+struct Clip {
+    title: String,
+    by: String,
+    url: String,
+    thumb: String,
+    video: Option<Vec<u8>>,
+}
 
 #[derive(Default)]
 struct Memory {
@@ -33,6 +55,10 @@ struct Memory {
     /// Not streaming since.
     gone: Option<i64>,
     picture: Option<Vec<u8>>,
+    /// One of the pictures from before, by chance: the last one is usually the goodbye screen.
+    moment: Option<Vec<u8>>,
+    moments: u128,
+    clip: Option<Clip>,
     test: Option<String>,
     /// The cover of a game: what was asked for, and the address that works.
     art: Option<(String, String)>,
@@ -44,6 +70,8 @@ pub struct Announcer {
     http: reqwest::Client,
     api: String,
     credential: String,
+    /// The webhook, kept here: Windows may say for a moment that it isn't there, while something else is saved.
+    address: std::sync::Mutex<Option<(String, String)>>,
     /// One thing at a time: two quick clicks must not post twice.
     turn: Mutex<Memory>,
 }
@@ -76,6 +104,10 @@ fn hook(url: &str) -> Option<(String, String)> {
     fine.then(|| (id.into(), token.into()))
 }
 
+fn saved(credential: &str) -> Option<(String, String)> {
+    crate::secrets::read(credential).as_deref().and_then(hook)
+}
+
 /// Text somebody else wrote, so that none of it turns into formatting.
 fn plain(s: &str) -> String {
     let mut out = String::new();
@@ -105,8 +137,51 @@ fn lasted(ms: i64) -> String {
     if m < 60 { format!("{m} min") } else { format!("{} h {} min", m / 60, m % 60) }
 }
 
-/// The message for what is on air. `picture`: a picture of the stream goes with it.
-fn message(cfg: &Value, air: &Value, phase: Phase, picture: bool) -> Value {
+/// About how wide a text is in Discord. Measured there, and a little more to be safe.
+fn wide(s: &str) -> f64 {
+    LETTERS * s.chars().map(|c| match c {
+        ' ' => 0.25,
+        '*' | '\\' => 0.0,
+        'i' | 'j' | 'l' | 'I' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '¡' | '|' | '\'' | '(' | ')' | '[' | ']' | '/' | '-' => 0.28,
+        'm' | 'w' | 'M' | 'W' | '@' | '%' => 0.9,
+        c if c as u32 >= 0x2e80 => 1.3,
+        c if c.is_uppercase() => 0.66,
+        _ => 0.55,
+    }).sum::<f64>()
+}
+/// Cut in lines of this width.
+fn lines(s: &str, room: f64) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for word in s.split_whitespace() {
+        match out.last_mut() {
+            Some(l) if wide(l) + wide(word) + wide(" ") <= room => { l.push(' '); l.push_str(word) }
+            _ => out.push(word.into()),
+        }
+    }
+    out
+}
+/// The same for a text that can have bold in it, which goes on in the next line.
+fn fit(s: &str) -> String {
+    let mut out = vec![];
+    for line in s.lines() {
+        if line.starts_with(['#', '-', '>']) || line.contains("](") {
+            out.push(line.to_string());
+            continue;
+        }
+        let mut bold = false;
+        for mut l in lines(line, BESIDE) {
+            let odd = l.matches("**").count() % 2 == 1;
+            if bold { l.insert_str(0, "**") }
+            bold ^= odd;
+            if bold { l.push_str("**") }
+            out.push(l);
+        }
+    }
+    out.join("\n")
+}
+
+/// The message for what is on air. `media`: the address of the picture or video that goes with it.
+fn message(cfg: &Value, air: &Value, phase: Phase, media: Option<&str>, clip: Option<&Clip>) -> Value {
     let es = cfg["lang"] == "es";
     let say = |a: &'static str, b: &'static str| if es { a } else { b };
     let platforms: Vec<&Value> = air["platforms"].as_array().into_iter().flatten().collect();
@@ -122,19 +197,28 @@ fn message(cfg: &Value, air: &Value, phase: Phase, picture: bool) -> Value {
     } else {
         own.replace("{name}", &who).replace("{platforms}", &and(&names, es)).replace("{title}", &plain(title)).replace("{game}", &plain(game))
     };
-    let mut head = vec![text(headline)];
+    // Text with a small picture at its side. Discord only takes one together with the other.
+    let has = |url: &str| url.starts_with("https://");
+    let beside = |texts: Vec<Value>, url: &str| if has(url) { vec![json!({ "type": 9, "components": texts, "accessory": { "type": 11, "media": { "url": url } } })] } else { texts };
+    let face = word(air, "picture");
+    let side = |s: String, url: &str| if has(url) { fit(&s) } else { s };
+    let mut head = vec![text(side(headline, face))];
+    let line = word(cfg, "line").trim();
+    let line = if line.is_empty() || over { String::new() } else { side(line.replace("{name}", &who).replace("{game}", &plain(game)).replace("{title}", &plain(title)), face) };
     if !title.is_empty() {
         // Discord shows a link whose text has another address in it as plain code.
         let link = platforms.first().map(|p| word(p, "url")).filter(|_| !title.contains("://"));
-        head.push(text(link.map_or(format!("## {}", plain(title)), |url| format!("## [{}]({url})", plain(title)))));
+        let linked = |s: &str| link.map_or(plain(s), |url| format!("[{}]({url})", plain(s)));
+        let left = LINES.saturating_sub(word(&head[0], "content").lines().count() + line.lines().count());
+        let (cut, wider) = (lines(title, BESIDE), lines(title, WIDEST));
+        let cut = if cut.len() > left && wider.len() < cut.len() { wider } else { cut };
+        // Beside a picture a heading takes too much room, and it can't be cut in lines.
+        head.push(text(if has(face) { cut.iter().map(|l| format!("**{}**", linked(l))).collect::<Vec<_>>().join("\n") } else { format!("### {}", linked(title)) }));
     }
-    let line = word(cfg, "line").trim();
-    if !line.is_empty() && !over {
-        head.push(text(line.replace("{name}", &who).replace("{game}", &plain(game)).replace("{title}", &plain(title))));
+    if !line.is_empty() {
+        head.push(text(line));
     }
-    // Text with a small picture at its side. Discord only takes one together with the other.
-    let beside = |texts: Vec<Value>, url: &str| if url.starts_with("https://") { vec![json!({ "type": 9, "components": texts, "accessory": { "type": 11, "media": { "url": url } } })] } else { texts };
-    let mut all = beside(head, word(air, "picture"));
+    let mut all = beside(head, face);
 
     let viewers = |p: &Value| p["viewers"].as_i64().filter(|n| *n > 0 && cfg["viewers"] != false && !over);
     let total: i64 = platforms.iter().filter_map(|p| viewers(p)).sum();
@@ -152,10 +236,15 @@ fn message(cfg: &Value, air: &Value, phase: Phase, picture: bool) -> Value {
     }
     if !about.is_empty() {
         all.push(json!({ "type": 14 }));
-        all.extend(beside(vec![text(about.join("\n"))], word(air, "art")));
+        all.extend(beside(vec![text(side(about.join("\n"), word(air, "art")))], word(air, "art")));
     }
-    if picture {
-        all.push(json!({ "type": 12, "items": [{ "media": { "url": format!("attachment://{PICTURE}") } }] }));
+    if let Some(url) = media {
+        all.push(json!({ "type": 12, "items": [{ "media": { "url": url } }] }));
+    }
+    let button = |words: String, label: &str, url: &str| json!({ "type": 9, "components": [text(words)], "accessory": { "type": 2, "style": 5, "label": label, "url": url } });
+    if let Some(c) = clip {
+        let by = if c.by.is_empty() { String::new() } else { format!("\n-# {} {}", say("Clip de", "Clip by"), plain(&c.by)) };
+        all.push(button(format!("🎬 **{}**{by}", plain(&c.title)), say("Ver el clip", "Watch the clip"), &c.url));
     }
     if !platforms.is_empty() {
         all.push(json!({ "type": 14 }));
@@ -167,7 +256,7 @@ fn message(cfg: &Value, air: &Value, phase: Phase, picture: bool) -> Value {
         // The videos of a stream that ended are somewhere else, except on YouTube.
         let url = if over && name != "YouTube" { format!("{url}/videos") } else { url.into() };
         let label = if over { say("Volver a ver", "Watch again") } else { say("Mirar", "Watch") };
-        all.push(json!({ "type": 9, "components": [text(format!("{mark} **{name}**{many}"))], "accessory": { "type": 2, "style": 5, "label": label, "url": url } }));
+        all.push(button(format!("{mark} **{name}**{many}"), label, &url));
     }
     let start = air["start"].as_i64().unwrap_or(0) / 1000;
     all.push(text(match phase {
@@ -218,11 +307,15 @@ fn sample(mut air: Value, es: bool) -> Value {
     air
 }
 
-/// The message and its picture in one body, as Discord takes files.
-fn multipart(message: &Value, picture: &[u8]) -> (String, Vec<u8>) {
+fn attached(name: &str) -> String {
+    format!("attachment://{name}")
+}
+/// The message and its file in one body, as Discord takes them.
+fn multipart(message: &Value, (name, file): File) -> (String, Vec<u8>) {
+    let kind = if name == VIDEO { "video/mp4" } else { "image/jpeg" };
     let edge = format!("kosmik-{}", uuid::Uuid::new_v4().simple());
-    let mut body = format!("--{edge}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{message}\r\n--{edge}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{PICTURE}\"\r\nContent-Type: image/jpeg\r\n\r\n").into_bytes();
-    body.extend_from_slice(picture);
+    let mut body = format!("--{edge}\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n{message}\r\n--{edge}\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"{name}\"\r\nContent-Type: {kind}\r\n\r\n").into_bytes();
+    body.extend_from_slice(file);
     body.extend_from_slice(format!("\r\n--{edge}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={edge}"), body)
 }
@@ -231,20 +324,24 @@ impl Announcer {
     pub fn new(hub: Arc<Hub>, obs: Arc<ObsLink>, api: Option<String>) -> Arc<Announcer> {
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(20)).build().expect("http client");
         let credential = format!("{} (Discord)", hub.credential);
-        Arc::new(Announcer { hub, obs, http, api: api.unwrap_or_else(|| API.into()), credential, turn: Mutex::default() })
+        let address = std::sync::Mutex::new(saved(&credential));
+        Arc::new(Announcer { hub, obs, http, api: api.unwrap_or_else(|| API.into()), credential, address, turn: Mutex::default() })
     }
 
     fn hook(&self) -> Option<(String, String)> {
-        crate::secrets::read(&self.credential).as_deref().and_then(hook)
+        self.address.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    fn set_hook(&self, to: Option<(String, String)>) {
+        *self.address.lock().unwrap_or_else(|e| e.into_inner()) = to;
     }
 
     /// One request to the webhook. `path` is what follows its address.
-    async fn ask(&self, method: reqwest::Method, path: &str, message: Option<&Value>, picture: Option<&[u8]>) -> Result<Value, Fail> {
+    async fn ask(&self, method: reqwest::Method, path: &str, message: Option<&Value>, file: Option<File<'_>>) -> Result<Value, Fail> {
         let (id, token) = self.hook().ok_or(Fail { code: "no_hook", again: None })?;
         let mut req = self.http.request(method, format!("{}/webhooks/{id}/{token}{path}", self.api));
         if let Some(m) = message {
-            req = match picture {
-                Some(p) => { let (kind, body) = multipart(m, p); req.header("content-type", kind).body(body) }
+            req = match file {
+                Some(f) => { let (kind, body) = multipart(m, f); req.timeout(Duration::from_secs(if f.0 == VIDEO { 150 } else { 20 })).header("content-type", kind).body(body) }
                 None => req.json(m),
             };
         }
@@ -279,6 +376,42 @@ impl Announcer {
         let scene = scene["sceneName"].as_str().or(scene["currentProgramSceneName"].as_str())?;
         let shot = self.obs.call("GetSourceScreenshot", json!({ "sourceName": scene, "imageFormat": "jpg", "imageWidth": 1280, "imageCompressionQuality": 85 })).await.ok()?;
         base64::engine::general_purpose::STANDARD.decode(shot["imageData"].as_str()?.split_once("base64,")?.1).ok().filter(|p| !p.is_empty())
+    }
+
+    /// A clip of this stream by chance, from Twitch: the only one Streamer.bot can ask for them.
+    async fn clip(&self, cfg: &Value, start: &Value) -> Option<Clip> {
+        if cfg["clip"] == false || cfg["end"] == "delete" || cfg["platforms"]["Twitch"] == false {
+            return None;
+        }
+        let found = self.hub.action(json!({ "operation": "clip", "platform": "Twitch", "since": start })).await;
+        let get = |k: &str| word(&found, k).to_string();
+        if let Some(e) = found["error"].as_str() {
+            log::line(format!("[discord] no clip: {e}"));
+        }
+        let mut c = Clip { title: get("title"), by: get("name"), url: get("clip"), thumb: get("picture"), video: None };
+        if !["https://clips.twitch.tv/", "https://www.twitch.tv/"].iter().any(|h| c.url.starts_with(h)) || !c.thumb.starts_with("https://") {
+            return None;
+        }
+        c.video = self.video(word(&found, "video")).await;
+        log::line(format!("[discord] clip of the day: {} ({})", c.url, c.video.as_ref().map_or("without its video".into(), |v| format!("{} MB", v.len() >> 20))));
+        Some(c)
+    }
+    async fn video(&self, url: &str) -> Option<Vec<u8>> {
+        if !url.starts_with("https://") && !cfg!(test) {
+            return None;
+        }
+        let mut res = self.http.get(url).timeout(Duration::from_secs(60)).send().await.ok()?.error_for_status().ok()?;
+        if !res.status().is_success() || res.content_length().is_some_and(|n| n > BIGGEST as u64) {
+            return None;
+        }
+        let mut all = vec![];
+        while let Some(part) = res.chunk().await.ok()? {
+            all.extend_from_slice(&part);
+            if all.len() > BIGGEST {
+                return None;
+            }
+        }
+        (!all.is_empty()).then_some(all)
     }
 
     /// The address of the game's cover, or nothing. Newer games only have one by their number.
@@ -330,7 +463,8 @@ impl Announcer {
         }
         let air = self.dressed(m, air).await;
         m.picture = if cfg["picture"] == true { self.shot().await } else { None };
-        let sent = self.ask(reqwest::Method::POST, "?wait=true&with_components=true", Some(&message(&cfg, &air, Phase::Live, m.picture.is_some())), m.picture.as_deref()).await?;
+        let sent = self.ask(reqwest::Method::POST, "?wait=true&with_components=true", Some(&message(&cfg, &air, Phase::Live, m.picture.as_ref().map(|_| attached(PICTURE)).as_deref(), None)), m.picture.as_deref().map(|p| (PICTURE, p))).await?;
+        (m.moment, m.moments, m.clip) = (None, 0, None);
         self.keep(m, &air, word(&sent, "id"), false, 0);
         log::line("[discord] the stream was announced");
         Ok(())
@@ -352,18 +486,26 @@ impl Announcer {
         let air = self.dressed(m, air).await;
         if cfg["picture"] == true {
             // Without a new one (OBS didn't answer) the last one stays.
-            if let Some(p) = self.shot().await { m.picture = Some(p) }
+            if let Some(p) = self.shot().await
+                && let Some(before) = m.picture.replace(p)
+            {
+                // The first is usually the starting screen: it only stays if there is no other.
+                if m.moments < 2 || uuid::Uuid::new_v4().as_u128() % m.moments == 0 {
+                    m.moment = Some(before);
+                }
+                m.moments += 1;
+            }
         } else {
             m.picture = None;
         }
-        self.change(word(was, "id"), message(cfg, &air, Phase::Live, m.picture.is_some()), m.picture.as_deref()).await?;
+        self.change(word(was, "id"), message(cfg, &air, Phase::Live, m.picture.as_ref().map(|_| attached(PICTURE)).as_deref(), None), m.picture.as_deref().map(|p| (PICTURE, p))).await?;
         self.keep(m, &air, word(was, "id"), false, was["peak"].as_i64().unwrap_or(0));
         Ok(())
     }
-    async fn change(&self, id: &str, mut message: Value, picture: Option<&[u8]>) -> Result<Value, Fail> {
+    async fn change(&self, id: &str, mut message: Value, file: Option<File<'_>>) -> Result<Value, Fail> {
         // Files that aren't in this list are taken away: the picture from before.
-        message["attachments"] = if picture.is_some() { json!([{ "id": 0, "filename": PICTURE }]) } else { json!([]) };
-        self.ask(reqwest::Method::PATCH, &format!("/messages/{id}?with_components=true"), Some(&message), picture).await
+        message["attachments"] = file.map_or(json!([]), |(name, _)| json!([{ "id": 0, "filename": name }]));
+        self.ask(reqwest::Method::PATCH, &format!("/messages/{id}?with_components=true"), Some(&message), file).await
     }
 
     /// The stream ended: the message says how it went, or goes away.
@@ -373,11 +515,28 @@ impl Announcer {
         if gone {
             self.ask(reqwest::Method::DELETE, &format!("/messages/{id}"), None, None).await?;
         } else {
-            self.change(id, message(cfg, was, Phase::Over, m.picture.is_some()), m.picture.as_deref()).await?;
+            if m.clip.is_none() {
+                m.clip = self.clip(cfg, &was["start"]).await;
+            }
+            let mut done = false;
+            if let Some((c, v)) = m.clip.as_ref().and_then(|c| Some((c, c.video.as_deref()?))) {
+                match self.change(id, message(cfg, was, Phase::Over, Some(&attached(VIDEO)), Some(c)), Some((VIDEO, v))).await {
+                    Ok(_) => done = true,
+                    Err(e) if e.code == "message_gone" || e.code == "hook_gone" => return Err(e),
+                    // Too big for this server, usually.
+                    Err(_) => log::line("[discord] the clip goes as a picture with its link"),
+                }
+            }
+            if !done {
+                let still = m.moment.as_deref().or(m.picture.as_deref()).map(|p| (PICTURE, p));
+                match &m.clip {
+                    Some(c) => self.change(id, message(cfg, was, Phase::Over, Some(&c.thumb), Some(c)), None).await?,
+                    None => self.change(id, message(cfg, was, Phase::Over, still.map(|_| attached(PICTURE)).as_deref(), None), still).await?,
+                };
+            }
         }
         self.keep(m, was, if gone { "" } else { id }, true, was["peak"].as_i64().unwrap_or(0));
-        m.picture = None;
-        m.gone = None;
+        (m.picture, m.moment, m.clip, m.gone) = (None, None, None, None);
         Ok(())
     }
 
@@ -408,14 +567,19 @@ impl Announcer {
         let Some(start) = air["start"].as_i64() else {
             self.hub.announcing(json!({ "due": null, "posted": active }));
             if active {
-                let gone = *m.gone.get_or_insert(t);
+                if m.gone.is_none() {
+                    // Now and not when it is closed: Streamer.bot may be closed along with OBS.
+                    m.gone = Some(t);
+                    m.clip = self.clip(&cfg, &was["start"]).await;
+                }
+                let gone = m.gone.unwrap_or(t);
                 if t - gone >= CUT && !waiting && let Err(e) = self.close(&mut m, &cfg, &was).await {
                     self.failed(&mut m, &was, None, e);
                 }
             }
             return;
         };
-        m.gone = None;
+        (m.gone, m.clip) = (None, None);
         // The start can move a little when it is read back from OBS.
         let same = (start - was["start"].as_i64().unwrap_or(0)).abs() < 2 * MINUTE;
         let back = !same && since < SAME;
@@ -459,6 +623,16 @@ impl Announcer {
     }
 
     pub async fn run(self: Arc<Self>) {
+        for _ in 0..3 {
+            if self.hook().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            // Not over one that was connected in the meantime.
+            if let (None, Some(found)) = (self.hook(), saved(&self.credential)) {
+                self.set_hook(Some(found));
+            }
+        }
         self.hub.announcing(json!({ "hook": self.hook().map(|_| "") }));
         // The name of the webhook, for the page. Not knowing it changes nothing.
         if self.hook().is_some() && let Ok(found) = self.ask(reqwest::Method::GET, "", None, None).await {
@@ -477,7 +651,7 @@ impl Announcer {
         let (cfg, _, air) = self.hub.on_air();
         let mut m = self.turn.lock().await;
         let air = self.dressed(&mut m, sample(air, cfg["lang"] == "es")).await;
-        message(&cfg, &air, Phase::Live, cfg["picture"] == true)
+        message(&cfg, &air, Phase::Live, (cfg["picture"] == true).then(|| attached(PICTURE)).as_deref(), None)
     }
 
     pub async fn act(&self, body: &Value) -> Reply {
@@ -496,6 +670,7 @@ impl Announcer {
                 if !crate::secrets::write(&self.credential, url.trim()) {
                     return Err((500, "not_saved"));
                 }
+                self.set_hook(Some((id, token)));
                 // Messages of another webhook can't be changed with this one.
                 if active {
                     self.hub.keep_announced(json!({ "id": "", "over": true }));
@@ -507,6 +682,7 @@ impl Announcer {
             }
             "forget" => {
                 crate::secrets::forget(&self.credential);
+                self.set_hook(None);
                 if active {
                     self.hub.keep_announced(json!({ "id": "", "over": true }));
                 }
@@ -517,7 +693,7 @@ impl Announcer {
             "test" => {
                 let air = self.dressed(&mut m, sample(air, cfg["lang"] == "es")).await;
                 let picture = if cfg["picture"] == true { self.shot().await } else { None };
-                match self.ask(reqwest::Method::POST, "?wait=true&with_components=true", Some(&message(&cfg, &air, Phase::Test, picture.is_some())), picture.as_deref()).await {
+                match self.ask(reqwest::Method::POST, "?wait=true&with_components=true", Some(&message(&cfg, &air, Phase::Test, picture.as_ref().map(|_| attached(PICTURE)).as_deref(), None)), picture.as_deref().map(|p| (PICTURE, p))).await {
                     Ok(sent) => {
                         m.test = Some(word(&sent, "id").into());
                         self.hub.announcing(json!({ "test": true, "error": null }));
@@ -635,10 +811,10 @@ mod tests {
 
     #[test]
     fn the_card_links_every_platform_and_only_calls_who_was_chosen() {
-        let m = message(&json!({ "lang": "es", "mention": "none" }), &air(), Phase::Live, true);
+        let m = message(&json!({ "lang": "es", "mention": "none" }), &air(), Phase::Live, Some("attachment://stream.jpg"), None);
         let all = m["components"][0]["components"].as_array().unwrap();
         assert_eq!(all[0]["components"][0]["content"], "**¡ana\\_92 está en vivo en Twitch y YouTube!**");
-        assert_eq!(all[0]["components"][1]["content"], "## [Ranked \\[ES\\] @everyone](https://www.twitch.tv/ana)");
+        assert_eq!(all[0]["components"][1]["content"], "**[Ranked \\[ES\\] @everyone](https://www.twitch.tv/ana)**");
         assert_eq!(all[0]["accessory"]["media"]["url"], "https://p.example/a.png");
         // Without a cover it is only text: Discord takes no side without a picture.
         assert_eq!(all[2], json!({ "type": 10, "content": "🎮 **Minecraft**\n👥 **7** mirando en total" }));
@@ -648,17 +824,39 @@ mod tests {
         assert_eq!((&m["flags"], &m["allowed_mentions"], m["components"].as_array().unwrap().len()), (&json!(32768), &json!({ "parse": [] }), 1));
 
         let cfg = json!({ "lang": "en", "mention": "role", "role": "42", "text": "{name} plays {game}", "viewers": false });
-        let m = message(&cfg, &air(), Phase::Live, false);
+        let m = message(&cfg, &air(), Phase::Live, None, None);
         assert_eq!((&m["components"][0]["content"], &m["allowed_mentions"]), (&json!("<@&42>"), &json!({ "parse": [], "roles": ["42"] })));
         assert!(m.to_string().contains("ana\\\\_92 plays Minecraft") && !m.to_string().contains("👥"));
         // A test never calls anyone.
-        assert_eq!(message(&cfg, &air(), Phase::Test, false)["allowed_mentions"], json!({ "parse": [] }));
+        assert_eq!(message(&cfg, &air(), Phase::Test, None, None)["allowed_mentions"], json!({ "parse": [] }));
 
         let mut done = air();
         done["seen"] = json!(1_000_000 + 192 * MINUTE);
         done["peak"] = json!(120);
-        let m = message(&json!({ "lang": "en" }), &done, Phase::Over, false).to_string();
+        let m = message(&json!({ "lang": "en" }), &done, Phase::Over, None, None).to_string();
         assert!(m.contains("was live on Twitch and YouTube") && m.contains("3 h 12 min") && m.contains("**120** watching at once") && m.contains("https://www.twitch.tv/ana/videos") && m.contains("watch?v=x\""), "{m}");
+    }
+
+    #[test]
+    fn a_long_title_is_cut_so_that_it_stays_beside_the_picture() {
+        let mut long = air();
+        long["title"] = json!("NUEVO MAPA HOY!!!! NO GANO UNA PARTIDA DESDE EL MES PASADO");
+        let head = |air: &Value, cfg: Value| message(&cfg, air, Phase::Live, None, None)["components"][0]["components"][0].clone();
+        let m = head(&long, json!({ "lang": "es", "text": "**{name} está en vivo otra vez, y hoy se queda hasta que gane** una", "line": "corta" }));
+        let words: Vec<&str> = m["components"].as_array().unwrap().iter().map(|c| word(c, "content")).collect();
+        assert_eq!(words[1], "**[NUEVO MAPA HOY!!!! NO GANO UNA PARTIDA](https://www.twitch.tv/ana)**\n**[DESDE EL MES PASADO](https://www.twitch.tv/ana)**");
+        assert_eq!(words[0], "**ana\\_92 está en vivo otra vez, y hoy se queda hasta**\n**que gane** una");
+        assert_eq!(words[2], "corta");
+        assert_eq!(fit("**¡streamer1 está en vivo en Twitch, Kick y YouTube!**").lines().count(), 1);
+        assert!(words[1].lines().all(|l| wide(l.split(']').next().unwrap()) <= BESIDE + 10.0));
+        // The longest one Twitch takes still fits in the height of the picture.
+        let mut full = long.clone();
+        full["title"] = json!("PALABRAS LARGAS ".repeat(9).trim());
+        let m = head(&full, json!({ "line": "corta" }));
+        assert!(m["components"].as_array().unwrap().iter().map(|c| word(c, "content").lines().count()).sum::<usize>() <= LINES + 1);
+        // Without a picture there is the whole width.
+        long["picture"] = json!("");
+        assert_eq!(message(&json!({}), &long, Phase::Live, None, None)["components"][0]["components"][1]["content"], "### [NUEVO MAPA HOY!!!! NO GANO UNA PARTIDA DESDE EL MES PASADO](https://www.twitch.tv/ana)");
     }
 
     #[test]
@@ -674,14 +872,14 @@ mod tests {
         assert_eq!(names(air([false, false], [false, false]), ANY_LIVE * 9), None);
     }
 
-    struct Fake { announcer: Arc<Announcer>, hub: Arc<Hub>, seen: Arc<Plain<Vec<(String, String)>>>, answer: Arc<Plain<(u16, Value)>>, _obs: FakeObs, _dir: tempfile::TempDir }
+    struct Fake { bot: Option<tokio::sync::mpsc::UnboundedReceiver<crate::bot::Cmd>>, api: String, announcer: Arc<Announcer>, hub: Arc<Hub>, seen: Arc<Plain<Vec<(String, String)>>>, answer: Arc<Plain<(u16, Value)>>, _obs: FakeObs, _dir: tempfile::TempDir }
     impl Drop for Fake {
         fn drop(&mut self) { crate::secrets::forget(&self.announcer.credential); }
     }
     impl Fake {
         async fn new(settings: Value) -> Fake {
             let dir = tempfile::tempdir().unwrap();
-            let (hub, _) = Hub::new(Store::load(dir.path()), format!("Kosmik Control test {}", dir.path().display()), None);
+            let (hub, bot) = Hub::new(Store::load(dir.path()), format!("Kosmik Control test {}", dir.path().display()), None);
             hub.accounts(&json!({ "platforms": { "twitch": { "broadcastUser": "ana", "broadcastUserName": "Ana", "broadcastUserId": "1" } }, "connected": ["twitch"] }));
             hub.signal(Signal::Info("Twitch".into(), json!({ "title": "Hola", "category": "" })));
             hub.patch(&json!({ "announce": settings })).unwrap();
@@ -698,15 +896,26 @@ mod tests {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let api = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, web).await.unwrap() });
-            let announcer = Announcer::new(hub.clone(), link, Some(api));
+            let announcer = Announcer::new(hub.clone(), link, Some(api.clone()));
             announcer.act(&json!({ "do": "hook", "url": HOOK })).await.unwrap();
-            let f = Fake { announcer, hub, seen, answer, _obs: obs, _dir: dir };
+            let f = Fake { bot: Some(bot), api, announcer, hub, seen, answer, _obs: obs, _dir: dir };
             f.took();
             f
         }
         /// What Discord was asked since the last look.
         fn took(&self) -> Vec<String> { std::mem::take(&mut *self.seen.lock().unwrap()).into_iter().map(|(m, _)| m).collect() }
         fn live(&self) -> Value { serde_json::from_str::<Value>(&self.hub.join().0).unwrap()["live"]["announce"].clone() }
+        /// Streamer.bot answers every request with this.
+        fn clips(&mut self, answer: Value) {
+            let mut bot = self.bot.take().unwrap();
+            tokio::spawn(async move {
+                while let Some(cmd) = bot.recv().await {
+                    if let crate::bot::Cmd::Action { payload, reply } = cmd {
+                        let _ = reply.send(if payload["operation"] == "clip" { answer.clone() } else { json!({}) });
+                    }
+                }
+            });
+        }
         fn stream(&self, on: bool) {
             self.hub.signal(Signal::Streaming(on));
             self.hub.signal(Signal::Platform("Twitch".into(), json!({ "live": on, "viewers": if on { json!(5) } else { Value::Null } })));
@@ -715,7 +924,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_is_announced_once_kept_up_to_date_and_closed() {
-        let f = Fake::new(json!({ "on": true, "delay": 1, "every": 5, "mention": "everyone" })).await;
+        let mut f = Fake::new(json!({ "on": true, "delay": 1, "every": 5, "mention": "everyone" })).await;
+        f.clips(json!({ "clip": null }));
         f.stream(true);
         let t = now();
         f.announcer.step(t).await;
@@ -750,6 +960,29 @@ mod tests {
         assert_eq!((f.took(), &f.live()["posted"]), (vec!["PATCH /messages/900?with_components=true".to_string()], &json!(false)));
         f.announcer.step(t + 13 * MINUTE).await;
         assert!(f.took().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_clip_of_the_stream_closes_it() {
+        for (code, video) in [(200, true), (413, true), (200, false)] {
+            let mut f = Fake::new(json!({ "on": true, "delay": 0 })).await;
+            let address = if video { format!("{}/v.mp4", f.api) } else { String::new() };
+            f.clips(json!({ "clip": "https://clips.twitch.tv/Wow", "title": "Qué *jugada*", "name": "fan", "picture": "https://t.example/1.jpg", "video": address }));
+            f.stream(true);
+            let t = now();
+            f.announcer.step(t + 1000).await;
+            f.stream(false);
+            f.announcer.step(t + 2000).await;
+            assert_eq!(f.took(), if video { vec!["POST ?wait=true&with_components=true", "GET /v.mp4"] } else { vec!["POST ?wait=true&with_components=true"] });
+            *f.answer.lock().unwrap() = (code, json!({ "id": "900", "code": 40005 }));
+            f.announcer.step(t + 2000 + CUT).await;
+            let seen: Vec<String> = f.seen.lock().unwrap().iter().map(|(_, b)| b.clone()).collect();
+            assert!(seen[0].contains("https://clips.twitch.tv/Wow") && seen[0].contains("Qué \\\\*jugada\\\\*") && seen[0].contains("Clip by fan"), "{}", seen[0]);
+            assert_eq!(seen[0].contains("attachment://clip.mp4") && seen[0].contains("video/mp4") && seen[0].contains("filename=\"clip.mp4\""), video);
+            // Refused for its size, or without a video: a picture of it, and the button.
+            assert_eq!(seen.len(), if code == 413 { 2 } else { 1 });
+            assert_eq!(seen.last().unwrap().contains("https://t.example/1.jpg") && seen.last().unwrap().contains("\"attachments\":[]"), !(video && code == 200));
+        }
     }
 
     #[tokio::test]

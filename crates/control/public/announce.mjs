@@ -15,7 +15,8 @@ export function pieces(line) {
   for (const m of line.matchAll(rule)) {
     if (m.index && line[m.index - 1] === '\\') continue;
     put('', clean(line.slice(at, m.index)));
-    if (m[2]) put('link', clean(m[1]), m[2]); else if (m[3]) put('bold', clean(m[3])); else if (m[4]) put('italic', clean(m[4])); else put('', ':' + m[5] + ':');
+    const bold = m[3]?.match(/^\[((?:\\.|[^\\\]])+)\]\((https:\/\/[^)\s]+)\)$/);
+    if (m[2]) put('link', clean(m[1]), m[2]); else if (bold) put('link', clean(bold[1]), bold[2]); else if (m[3]) put('bold', clean(m[3])); else if (m[4]) put('italic', clean(m[4])); else put('', ':' + m[5] + ':');
     at = m.index + m[0].length;
   }
   put('', clean(line.slice(at)));
@@ -212,7 +213,12 @@ export function mountAnnounce(state) {
     return card(t('dc.look'), '', from, form(check(t('dc.picture'), 'picture', t('dc.picture.hint')), check(t('dc.viewers'), 'viewers')), form(labelled(t('dc.color'), line)), more);
   }
   function when() {
-    return card(t('dc.when'), '', form(number(t('dc.delay'), 'delay', 0, 30, t('dc.delay.hint')), number(t('dc.every'), 'every', 1, 60, t('dc.every.hint')), choice(t('dc.end'), 'end', ['edit', 'delete'].map(e => [e, t('dc.end.' + e)]))));
+    const clip = check(t('dc.clip'), 'clip', t('dc.clip.hint')), lacks = element('p', t('dc.clip.old'), 'hint tone-warn');
+    painters.push(() => {
+      clip.hidden = cfg().end === 'delete';
+      lacks.hidden = clip.hidden || !cfg().clip || state.bot.action !== 'ready' || state.bot.actionVersion >= 4;
+    });
+    return card(t('dc.when'), '', form(number(t('dc.delay'), 'delay', 0, 30, t('dc.delay.hint')), number(t('dc.every'), 'every', 1, 60, t('dc.every.hint')), choice(t('dc.end'), 'end', ['edit', 'delete'].map(e => [e, t('dc.end.' + e)])), clip), lacks);
   }
   function build() {
     painters = [];

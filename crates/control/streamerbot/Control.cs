@@ -2,7 +2,7 @@ using System;
 using System.Text;
 using Newtonsoft.Json;
 
-// Kosmik Control action, version 3. Streamer.bot > Execute C# Code. No triggers.
+// Kosmik Control action, version 4. Streamer.bot > Execute C# Code. No triggers.
 // Never bind this action to chat: it can change titles, send messages, moderate and start raids.
 public class CPHInline
 {
@@ -10,14 +10,14 @@ public class CPHInline
     {
         public string id, operation, platform, broadcast, account, beforeTitle, beforeCategory, title, category;
         public string text, message, user, login;
-        public long expires;
+        public long expires, since;
         public int seconds;
         public bool clip;
     }
 
     public class Response
     {
-        public string account, name, title, category, error, clip, picture, art;
+        public string account, name, title, category, error, clip, picture, art, video;
         public System.Collections.Generic.Dictionary<string, string> pictures;
         public bool? titleAccepted, categoryAccepted, accepted, marker, streaming;
         public int version;
@@ -169,6 +169,30 @@ public class CPHInline
         throw new MissingMethodException(name);
     }
 
+    private static string Text(object from, string name)
+    {
+        return from == null ? null : from.GetType().GetProperty(name).GetValue(from, null) as string;
+    }
+
+    // One of the clips made since a moment, by chance. Without any, everything stays empty.
+    private Response Clip(Request r)
+    {
+        var result = new Response();
+        var account = CPH.TwitchGetBroadcaster();
+        if (account == null) throw new Exception();
+        var start = DateTimeOffset.FromUnixTimeMilliseconds(r.since).UtcDateTime;
+        var all = Call(CPH, "GetClipsForUserById", account.UserId, start, DateTime.UtcNow, 100, null) as System.Collections.IList;
+        if (all == null || all.Count == 0) return result;
+        var one = all[new Random().Next(all.Count)];
+        result.clip = Text(one, "Url");
+        result.title = Text(one, "Title");
+        result.name = Text(one, "CreatorName");
+        result.picture = Text(one, "ThumbnailUrl");
+        // Needs a permission the account may not have: without it there is still a picture and a link.
+        try { result.video = Text(Call(CPH, "TwitchGetClipDownloadUrls", Text(one, "Id")), "LandscapeDownloadUrl"); } catch { }
+        return result;
+    }
+
     private Response Run(Request r)
     {
         var result = new Response();
@@ -179,6 +203,8 @@ public class CPHInline
                 return result;
             case "read":
                 return Inspect(r);
+            case "clip":
+                return Clip(r);
             case "people":
                 // Twitch chat comes without profile pictures. An empty one means there is nothing to ask again.
                 result.pictures = new System.Collections.Generic.Dictionary<string, string>();
@@ -268,7 +294,7 @@ public class CPHInline
         Response result;
         try { result = Run(r); }
         catch { result = new Response { error = "failed" }; }
-        result.version = 3;
+        result.version = 4;
         CPH.WebsocketBroadcastJson(JsonConvert.SerializeObject(new { kosmikControlV1 = r.id, result }));
         return true;
     }

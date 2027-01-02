@@ -4,6 +4,16 @@ using System;
 using System.Text;
 using Newtonsoft.Json;
 
+public class FakeClip
+{
+    public string Id { get { return "c1"; } }
+    public string Url { get { return "https://clips.example/c1"; } }
+    public string Title { get { return "Wow"; } }
+    public string CreatorName { get { return "fan"; } }
+    public string ThumbnailUrl { get { return "https://t.example/1.jpg"; } }
+}
+public class FakeDownload { public string LandscapeDownloadUrl { get; set; } }
+
 public class FakeHost
 {
     public static string Payload, Reply, LastChange;
@@ -32,7 +42,16 @@ public class FakeHost
     public static bool YouTubeSetCategory(string game,string id) { LastChange += id+game; return true; }
 
     public string Url { get { return "https://clips.example/1"; } }
-    public static bool Refuse;
+    public static bool Refuse, NoClips;
+    public static System.DateTime From;
+    public static System.Collections.Generic.List<FakeClip> GetClipsForUserById(string user, DateTime start, DateTime end, int count, bool? featured)
+    {
+        From = start;
+        var all = new System.Collections.Generic.List<FakeClip>();
+        if (!NoClips) all.Add(new FakeClip());
+        return all;
+    }
+    public static FakeDownload TwitchGetClipDownloadUrls(string id) { if (Refuse) throw new Exception(); return new FakeDownload { LandscapeDownloadUrl = "https://v.example/"+id+".mp4" }; }
     public static bool ObsIsStreaming(int connection) { return true; }
     public static void SendMessage(string text, bool bot) { LastChange += "T:"+text; }
     public static void TwitchReplyToMessage(string text, string id, bool bot) { LastChange += "T>"+id+text; }
@@ -96,10 +115,14 @@ public class FakeHost
 
         var o = new CPHInline.Request {id=Guid.NewGuid().ToString(), operation="hello"};
         Check(o,"");
-        Reports("\"version\":3");
+        Reports("\"version\":4");
         Reports("\"streaming\":true");
         o.operation="people"; o.user="5,6"; Check(o,""); Reports("\"pictures\":{\"5\":\"https://p.example/a.png\",\"6\"");
         o.operation="read"; o.platform="Twitch"; Check(o,""); Reports("\"art\":\"77\"");
+        o.operation="clip"; o.since=1767225600000; Check(o,""); Reports("\"clip\":\"https://clips.example/c1\""); Reports("v.example/c1.mp4"); Reports("\"name\":\"fan\"");
+        if (From != new DateTime(2026,1,1,0,0,0,DateTimeKind.Utc)) throw new Exception("Clips from another moment: "+From);
+        Refuse=true; Check(o,""); Reports("t.example/1.jpg"); Reports("\"video\":null"); Refuse=false;
+        NoClips=true; Check(o,""); Reports("\"clip\":null"); Reports("\"error\":null");
         o.text="hola"; o.login="troll"; o.user="u1"; o.seconds=600;
         o.operation="send"; o.platform="Twitch";
         Check(o,"");
